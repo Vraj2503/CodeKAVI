@@ -627,7 +627,7 @@ export default function LandingPage() {
   useEffect(() => {
     if (!answer) return;
     const calm = reducedMotion();
-    setShown(0);
+    // `shown` is already 0: ask() resets it in the same update as the new answer
     let count = 0;
     let timer: ReturnType<typeof setTimeout> | undefined;
 
@@ -658,6 +658,9 @@ export default function LandingPage() {
   }, []);
 
   const ask = (index: number) => {
+    // The typing effect restarts only when the answer changes, so resetting
+    // `shown` for the question already on screen would blank its answer.
+    if (index === active) return;
     setShown(0);
     setActive(index);
   };
