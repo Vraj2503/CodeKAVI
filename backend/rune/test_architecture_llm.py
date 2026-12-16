@@ -1,9 +1,11 @@
 import json
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
 from rune.architecture_models import (
+    ArchitectureEnrichment,
     ArchitectureEvidence,
     ArchitectureNode,
     ArchitectureRequest,
@@ -67,7 +69,7 @@ def test_validate_architecture_domain_llm():
     }
     assert _validate_architecture_domain_llm(by_label, manifest) is True
 
-    bad_parsed = {"components": {"unknown-id": {}}}
+    bad_parsed: dict[str, Any] = {"components": {"unknown-id": {}}}
     assert _validate_architecture_domain_llm(bad_parsed, manifest) is False
 
     invalid_type = "not a dict"
@@ -156,7 +158,7 @@ async def test_visualize_architecture_v2_llm_enrichment_and_caching():
         patch("rune.quota.get_token_tracker", return_value=mock_tracker),
         patch("rune.llm.providers.get_provider", return_value=mock_provider),
     ):
-        body = ArchitectureRequest(enrichment={"mode": "llm"})
+        body = ArchitectureRequest(enrichment=ArchitectureEnrichment(mode="llm"))
         mock_request = MagicMock()
 
         # 1. First call: should invoke LLM and enrich
@@ -233,7 +235,7 @@ async def test_visualize_architecture_v2_llm_failure_falls_back_gracefully():
         patch("rune.quota.get_token_tracker", return_value=mock_tracker),
         patch("rune.llm.providers.get_provider", return_value=mock_provider),
     ):
-        body = ArchitectureRequest(enrichment={"mode": "llm"})
+        body = ArchitectureRequest(enrichment=ArchitectureEnrichment(mode="llm"))
         mock_request = MagicMock()
 
         resp = await visualize_architecture_v2(

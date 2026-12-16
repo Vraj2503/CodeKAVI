@@ -15,7 +15,7 @@ import json
 import logging
 import math
 import re
-from typing import Any
+from typing import Any, TypeGuard
 
 from rune.utils import BoundedContentCache
 
@@ -741,7 +741,7 @@ _DEPTH_LIP_MIN = 10.0
 _DEPTH_LIP_MAX = 22.0
 
 
-def _is_pos_int(value: Any) -> bool:
+def _is_pos_int(value: Any) -> TypeGuard[int]:
     """True for a usable size. Params come from AST literals, so a value can be
     a variable name (`'vocab_size'`) or a bool — neither is a dimension."""
     return isinstance(value, int) and not isinstance(value, bool) and value > 0

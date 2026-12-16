@@ -3,14 +3,17 @@ import hashlib
 import json
 import os
 import subprocess
+import sys
 from dataclasses import asdict, dataclass, field
 from enum import StrEnum
 from typing import Any
 
-try:
+# A platform check rather than try/except ImportError: mypy follows sys.platform,
+# so `mypy .` passes on Windows (where fcntl has no flock) as well as on Linux CI.
+if sys.platform != "win32":
     import fcntl
-except ImportError:  # pragma: no cover - fcntl is POSIX-only
-    fcntl = None  # type: ignore[assignment]
+else:  # pragma: no cover - fcntl is POSIX-only
+    fcntl = None
 
 import tree_sitter_javascript as tsjs
 import tree_sitter_typescript as tsts

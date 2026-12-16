@@ -1339,7 +1339,7 @@ _ROLE_TIER: dict[str, int] = {
 
 _TEST_TIER = 5
 
-_RADAR_TIERS = [
+_RADAR_TIERS: list[dict[str, Any]] = [
     {"level": 0, "name": "Hub: Entry Points", "radius": 55, "color": "#a855f7"},
     {"level": 1, "name": "API: Routes & Controllers", "radius": 140, "color": "#38bdf8"},
     {"level": 2, "name": "Core: Domain Logic", "radius": 235, "color": "#818cf8"},

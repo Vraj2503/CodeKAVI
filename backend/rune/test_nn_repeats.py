@@ -100,11 +100,11 @@ def test_labels_a_multi_layer_block_from_its_types():
 
 
 def test_param_count_is_per_repetition_not_per_run():
-    block = [
+    block: list[dict] = [
         {"id": "a", "type": "Linear", "category": "dense", "params": {"n": 1}, "param_count": 1000},
         {"id": "b", "type": "ReLU", "category": "activation", "params": {}, "param_count": None},
     ]
-    layers = []
+    layers: list[dict] = []
     for _ in range(6):
         layers.extend({**layer} for layer in block)
 

@@ -490,7 +490,8 @@ def build_symbol_graph(
     contracted_edges, edges_truncated = _contract_edges(edges, important_ids)
 
     languages_present = {p.get("language") for p in file_profiles or []}
-    unsupported_languages = sorted((languages_present & SUPPORTED_LANGUAGES) - SYMBOL_LANGUAGES)
+    # iterate the typed sets: a profile's language can be missing (None), which can't be sorted
+    unsupported_languages = sorted(lang for lang in SUPPORTED_LANGUAGES - SYMBOL_LANGUAGES if lang in languages_present)
 
     attempts = resolved_calls + unresolved_calls
     resolution_rate = round(resolved_calls / attempts, 3) if attempts else 1.0
