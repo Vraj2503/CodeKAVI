@@ -33,6 +33,7 @@ import {
   type ChatSource,
 } from "@/lib/api";
 import { getMessages, saveMessage } from "@/lib/sessions";
+import { takeChatPrefill } from "@/lib/chatPrefill";
 
 // ── Custom Markdown Components ──
 
@@ -137,7 +138,9 @@ export function ChatPanel({ repoData, sessionId }: ChatPanelProps) {
   const [messages, setMessages] = useState<ChatMessage[]>(() => [
     getWelcomeMsg(),
   ]);
-  const [input, setInput] = useState("");
+  // A question handed over from the tour ("Ask about this in Chat"): taken once, so a reload
+  // doesn't paste it again. ChatPanel mounts only on the client, once repoData has loaded.
+  const [input, setInput] = useState(() => takeChatPrefill(repoData.repo_id));
   const [isLoading, setIsLoading] = useState(false);
   const [isLoadingHistory, setIsLoadingHistory] = useState(false);
   const messagesEndRef = useRef<HTMLDivElement>(null);

@@ -262,9 +262,7 @@ function VizIndex({ repoId }: { repoId: string }) {
       </ul>
 
       <p className="p-4 text-[12px] leading-relaxed text-muted-foreground">
-        Charts render as you open them. Only{" "}
-        <span className="text-foreground">Data Flow</span> and AI insights spend
-        tokens.
+        Charts render as you open them. Only AI insights spend tokens.
       </p>
     </ScrollArea>
   );

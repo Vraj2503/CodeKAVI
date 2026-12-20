@@ -184,7 +184,7 @@ function getElk() {
   return elkPromise;
 }
 
-/** Pre-load the ~1MB ELK bundle on mount so the first drill-in / tour step is instant. */
+/** Pre-load the ~1MB ELK bundle on mount so the first drill-in is instant. */
 export function warmElkLayout(): void {
   void getElk();
 }

@@ -86,6 +86,11 @@ async def lifespan(app: FastAPI):
 
     await close_cloudflare_session()
     await close_local_session()
+    # The tour reads source files from raw.githubusercontent.com through one
+    # shared client; release its pool the same way.
+    from rune.tour.source import close_client
+
+    await close_client()
 
 
 app = FastAPI(

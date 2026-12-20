@@ -22,6 +22,7 @@ import {
   FileText,
   ChartScatter,
   Waypoints,
+  Footprints,
   Plus,
   LogOut,
 } from "lucide-react";
@@ -48,6 +49,7 @@ export function AppRail({ repoId }: { repoId: string }) {
     { key: "report", label: "Report", icon: FileText },
     { key: "visualize", label: "Visualize", icon: ChartScatter },
     { key: "graph", label: "Graph", icon: Waypoints },
+    { key: "tour", label: "Tour", icon: Footprints },
   ] as const;
 
   const activeIndex = Math.max(

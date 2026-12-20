@@ -21,7 +21,7 @@ import {
   type Session,
 } from "@/lib/sessions";
 import { useAuth } from "@/lib/auth-context";
-import { matches, NARROW_QUERY } from "@/hooks/useMediaQuery";
+import { NARROW_QUERY, useMediaQuery } from "@/hooks/useMediaQuery";
 import { toast } from "sonner";
 
 /**
@@ -136,15 +136,11 @@ export function RepoProvider({ children, repoId }: RepoProviderProps) {
   const [unavailable, setUnavailable] = useState<RepoUnavailable | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [sessionId, setSessionId] = useState<string | null>(null);
-  // T16/QA-001: the sidebar is a fixed 320px column. At 375px that left the
-  // chart canvas **5px wide**. Start collapsed on a narrow viewport so the
-  // first paint is the thing the user navigated to. A lazy initializer, not an
-  // effect — this repo rejects `set-state-in-effect`, and reading the query
-  // once at mount is all that's needed (`Sidebar` handles later resizes by
-  // overlaying rather than by re-collapsing under the user).
-  const [sidebarCollapsed, setSidebarCollapsed] = useState(() =>
-    matches(NARROW_QUERY),
-  );
+  // Use the same initial value during SSR and hydration. The media query
+  // supplies the default until the user chooses whether to open the sidebar.
+  const narrow = useMediaQuery(NARROW_QUERY);
+  const [sidebarOverride, setSidebarCollapsed] = useState<boolean | null>(null);
+  const sidebarCollapsed = sidebarOverride ?? narrow;
 
   // One resolution per repo id *per identity*. The repo id alone would be
   // enough to stop StrictMode's double-invoke from spending two of the

@@ -52,6 +52,7 @@ from rune.schemas import AnalyzeRequest
 from rune.session import assert_repo_owner, ensure_repo_loaded, save_analysis
 from rune.settings import settings
 from rune.symbol_graph import build_symbol_graph
+from rune.tour.calls import build_calls
 from rune.traverser import traverse_repo
 from rune.utils import BoundedContentCache
 from rune.utils import run_sync as _run_sync
@@ -202,6 +203,7 @@ async def _run_pipeline(
     # they must be collected here because content_cache is cleared before graphing.
     symbols_by_file: dict[str, list[dict]] = {}
     purposes: dict[str, dict] = {}
+    file_lines: dict[str, int] = {}
     try:
         with analysis_stage_timer("classifying"):
             file_profiles = await _run_sync(
@@ -212,6 +214,7 @@ async def _run_pipeline(
                 content_cache=content_cache,
                 symbols_out=symbols_by_file,
                 facts_out=purposes,
+                lines_out=file_lines,
             )
             role_summary = summarize_roles(file_profiles)
         duration = (time.perf_counter() - start_time) * 1000
@@ -306,6 +309,21 @@ async def _run_pipeline(
         dep_data_dict = dep_data.model_dump()
         file_profiles_dicts = [p.model_dump() for p in file_profiles]
         repo_files_dicts = [f.model_dump() for f in repo_data.files]
+
+    if file_profiles:
+        try:
+            calls = await _run_sync(
+                build_calls,
+                symbols_by_file,
+                dep_data.adjacency,
+                file_lines,
+                sha=clone_info.get("commit_sha"),
+                tests={p.path for p in file_profiles if p.role == "test"},
+                important={node["id"] for node in symbol_graph.get("nodes", [])},
+            )
+            await _run_sync(cache.tour.put, repo_id, "calls", calls)
+        except Exception as e:
+            logger.warning("Saving call traces for %s failed: %s", repo_id, e)
 
     # B-3: unified mermaid shape — both routes now return {file_level, module_level}
     # instead of /analyze's bare string vs /analyze/stream's dict.

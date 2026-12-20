@@ -1,0 +1,730 @@
+/*
+ * Tour scene styles: everything lib/tour/engine draws. Ported from docs/mockups/tour-iso-v2.html
+ * and docs/mockups/v2/street.js. Tokens only (DESIGN.md): iso faces mix a categorical token
+ * into the card colour with color-mix(); the dark theme comes from the `.dark` token switch.
+ * Every class is prefixed `ts-`.
+ */
+
+/* ── host, svg, derived colours ──────────────────────────────────────────── */
+
+.ts-host {
+  overflow: hidden;
+  outline: none;
+}
+.ts-host:focus-visible {
+  outline: 2px solid hsl(var(--ring));
+  outline-offset: -2px;
+}
+
+.ts-scene {
+  display: block;
+  width: 100%;
+  height: 100%;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  font-family: var(--ts-sans);
+
+  --ts-sans: var(--font-geist-sans), ui-sans-serif, system-ui, sans-serif;
+  --ts-mono: var(--font-geist-mono), ui-monospace, SFMono-Regular, Menlo, monospace;
+  --ts-ease: var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1));
+  --ts-mix-top: 11%;
+  --ts-mix-left: 22%;
+  --ts-mix-right: 33%;
+  --ts-mix-pkt: 58%;
+  --ts-outline: hsl(var(--viz-ink) / 0.9);
+  --ts-edge-ink: hsl(var(--viz-ink) / 0.42);
+  --ts-bevel: hsl(var(--card) / 0.72);
+  --ts-sheen: hsl(var(--card) / 0.34);
+  --ts-hi: hsl(var(--card));
+  --ts-lo: hsl(var(--foreground));
+  --ts-shadow: hsl(var(--shadow-color) / 0.26);
+  --ts-grid: hsl(var(--viz-ink-dim) / 0.17);
+}
+.dark .ts-scene {
+  --ts-mix-top: 30%;
+  --ts-mix-left: 21%;
+  --ts-mix-right: 14%;
+  --ts-mix-pkt: 72%;
+  --ts-outline: hsl(var(--viz-ink) / 0.82);
+  --ts-edge-ink: hsl(var(--viz-ink) / 0.3);
+  --ts-bevel: hsl(var(--foreground) / 0.13);
+  --ts-sheen: hsl(var(--foreground) / 0.06);
+  --ts-hi: hsl(var(--foreground));
+  --ts-lo: hsl(var(--background));
+  --ts-shadow: hsl(var(--shadow-color) / 0.55);
+  --ts-grid: hsl(var(--viz-ink-dim) / 0.13);
+}
+.ts-scene.ts-grabbing {
+  cursor: grabbing;
+}
+.ts-scene [tabindex]:focus {
+  outline: none;
+}
+
+/* gradient stops and the grid */
+.ts-stop-ink {
+  stop-color: hsl(var(--foreground));
+}
+.ts-stop-hi {
+  stop-color: var(--ts-hi);
+}
+.ts-stop-lo {
+  stop-color: var(--ts-lo);
+}
+.ts-mask {
+  mask-type: alpha;
+}
+.ts-grid {
+  pointer-events: none;
+}
+.ts-grid-line {
+  fill: none;
+  stroke: var(--ts-grid);
+  stroke-width: 0.8;
+}
+.ts-hatch-line {
+  stroke: hsl(var(--viz-ink) / 0.2);
+  stroke-width: 1.5;
+}
+
+/* categorical slots: 0 is neutral ink */
+.ts-c0 { --ts-c: var(--viz-ink-dim); }
+.ts-c1 { --ts-c: var(--viz-cat-1); }
+.ts-c2 { --ts-c: var(--viz-cat-2); }
+.ts-c3 { --ts-c: var(--viz-cat-3); }
+.ts-c4 { --ts-c: var(--viz-cat-4); }
+.ts-c5 { --ts-c: var(--viz-cat-5); }
+.ts-c6 { --ts-c: var(--viz-cat-6); }
+.ts-c7 { --ts-c: var(--viz-cat-7); }
+.ts-c8 { --ts-c: var(--viz-cat-8); }
+
+/* ── entities (blocks, devices, cylinders) ───────────────────────────────── */
+
+.ts-ent {
+  cursor: pointer;
+  transition: opacity 150ms var(--ts-ease);
+}
+.ts-ent .ts-sil {
+  fill: color-mix(in oklab, hsl(var(--ts-c)) var(--ts-mix-left), hsl(var(--card)));
+}
+.ts-ent .ts-fr {
+  fill: color-mix(in oklab, hsl(var(--ts-c)) var(--ts-mix-right), hsl(var(--card)));
+}
+.ts-ent .ts-ft {
+  fill: color-mix(in oklab, hsl(var(--ts-c)) var(--ts-mix-top), hsl(var(--card)));
+  transition: fill 150ms;
+}
+.ts-ent .ts-top-sheen {
+  fill: var(--ts-sheen);
+  opacity: 0.55;
+}
+.ts-ent .ts-outline {
+  fill: none;
+  stroke: var(--ts-outline);
+  stroke-width: 1.6;
+  stroke-linejoin: round;
+  transition: stroke 150ms, stroke-width 150ms;
+}
+.ts-ent.ts-k-service .ts-outline {
+  stroke-dasharray: 5 4;
+}
+.ts-ent .ts-edge {
+  fill: none;
+  stroke: var(--ts-edge-ink);
+  stroke-width: 1.1;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+.ts-ent .ts-bevel {
+  fill: none;
+  stroke: var(--ts-bevel);
+  stroke-width: 1.5;
+  stroke-linecap: round;
+}
+.ts-ent .ts-shadow {
+  fill: var(--ts-shadow);
+}
+.ts-ent .ts-glow {
+  fill: hsl(var(--signal));
+  opacity: 0;
+  transition: opacity 150ms;
+}
+.ts-ent .ts-glyph {
+  fill: none;
+  stroke: hsl(var(--viz-ink));
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.ts-ent .ts-screen {
+  fill: color-mix(in oklab, hsl(var(--viz-cat-1)) 26%, hsl(var(--card)));
+  stroke: var(--ts-outline);
+  stroke-width: 1.2;
+}
+.ts-ent .ts-bezel {
+  fill: hsl(var(--card));
+  stroke: var(--ts-outline);
+  stroke-width: 1.5;
+  stroke-linejoin: round;
+}
+.ts-ent .ts-ui {
+  stroke: color-mix(in oklab, hsl(var(--viz-cat-1)) 60%, hsl(var(--card)));
+  stroke-width: 2.2;
+  stroke-linecap: round;
+}
+.ts-ent .ts-edge.ts-keys {
+  stroke-dasharray: 2 2.4;
+}
+.ts-ent .ts-edge.ts-stand {
+  stroke: var(--ts-outline);
+  stroke-width: 3;
+}
+.ts-ent.ts-k-device .ts-sil {
+  fill: color-mix(in oklab, hsl(var(--ts-c)) 10%, hsl(var(--card)));
+}
+.ts-ent.ts-k-device .ts-fr {
+  fill: color-mix(in oklab, hsl(var(--ts-c)) 20%, hsl(var(--card)));
+}
+.ts-ent.ts-k-device .ts-ft {
+  fill: color-mix(in oklab, hsl(var(--ts-c)) 5%, hsl(var(--card)));
+}
+.ts-ent .ts-lang {
+  font: 600 10px var(--ts-mono);
+  letter-spacing: 0.06em;
+  fill: hsl(var(--viz-ink) / 0.7);
+  text-anchor: middle;
+  pointer-events: none;
+}
+.ts-nlabel {
+  font: 600 14px var(--ts-sans);
+  fill: hsl(var(--viz-ink));
+  text-anchor: middle;
+  letter-spacing: -0.01em;
+  pointer-events: none;
+}
+.ts-nlabel.ts-small {
+  font-size: 12.5px;
+}
+.ts-nlabel.ts-file {
+  font-family: var(--ts-mono);
+  font-weight: 500;
+  font-size: 11.5px;
+  letter-spacing: 0;
+}
+
+/* states */
+.ts-ent.ts-ghost {
+  opacity: 0.3;
+}
+.ts-ent.ts-ghost .ts-outline {
+  stroke-dasharray: 3 3.5;
+}
+.ts-ent.ts-ghost .ts-glyph,
+.ts-ent.ts-ghost .ts-nlabel {
+  opacity: 0.6;
+}
+
+/* The overview layer uses viewport pixels, independent of the map zoom. */
+.ts-overview .ts-nlabel,
+.ts-overview .ts-tone-ent,
+.ts-overview .ts-sb-lab,
+.ts-overview .ts-l-pills {
+  visibility: hidden;
+}
+
+.ts-overview-labels { pointer-events: none; }
+.ts-overview-labels rect {
+  fill: hsl(var(--card));
+  stroke: hsl(var(--viz-ink-dim) / .45);
+}
+.ts-overview-labels :is([data-kind="entity"], [data-kind="block"]) rect {
+  pointer-events: all;
+  cursor: pointer;
+}
+.ts-overview-labels line { stroke: hsl(var(--viz-ink-dim) / .65); }
+.ts-overview-labels text {
+  fill: hsl(var(--foreground));
+  font: 600 11px var(--ts-sans);
+  text-anchor: middle;
+}
+.ts-overview-labels .ts-overview-active rect {
+  fill: hsl(var(--signal-muted));
+  stroke: hsl(var(--signal));
+}
+.ts-ent.ts-dim {
+  opacity: 0.38;
+}
+.ts-ent.ts-dim.ts-ghost {
+  opacity: 0.18;
+}
+.ts-ent.ts-active .ts-glow {
+  opacity: 0.32;
+}
+.ts-ent .ts-lift-in {
+  transition: transform 350ms var(--ts-ease);
+}
+.ts-ent.ts-active .ts-lift-in {
+  transform: translateY(-6px);
+}
+.ts-ent.ts-focused .ts-outline {
+  stroke: hsl(var(--ring));
+  stroke-width: 2.4;
+  stroke-dasharray: none;
+}
+
+/* ── links ───────────────────────────────────────────────────────────────── */
+
+.ts-trail {
+  fill: none;
+  stroke: hsl(var(--signal));
+  stroke-width: 7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 350ms var(--ts-ease);
+}
+.ts-trail.ts-on {
+  opacity: 0.26;
+}
+.ts-link {
+  fill: none;
+  stroke: hsl(var(--viz-ink));
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  pointer-events: none;
+  transition: opacity 150ms, stroke-width 150ms, stroke 150ms;
+}
+.ts-link.ts-lt-event {
+  stroke-dasharray: 6 5;
+}
+.ts-link.ts-lt-file {
+  stroke-dasharray: 0.5 5;
+  stroke-width: 2.4;
+}
+.ts-link.ts-lt-internal {
+  stroke: hsl(var(--viz-ink) / 0.7);
+  stroke-width: 1.45;
+}
+.ts-link.ts-lt-import {
+  stroke: hsl(var(--viz-ink) / 0.62);
+  stroke-width: 1.4;
+}
+.ts-link.ts-ghost {
+  opacity: 0.16;
+  stroke-dasharray: 3 4;
+}
+.ts-link.ts-dim {
+  opacity: 0.22;
+}
+.ts-link.ts-hot {
+  stroke: hsl(var(--viz-ink));
+  stroke-width: 2.5;
+}
+.ts-link.ts-route {
+  stroke: hsl(var(--signal));
+  stroke-width: 2.6;
+}
+.ts-link-hit {
+  fill: none;
+  stroke: transparent;
+  stroke-width: 14;
+  pointer-events: stroke;
+}
+.ts-xray {
+  fill: none;
+  stroke: hsl(var(--viz-ink));
+  stroke-width: 1.15;
+  stroke-dasharray: 2.5 4;
+  opacity: 0.24;
+  pointer-events: none;
+  transition: opacity 150ms;
+}
+.ts-xray.ts-off {
+  opacity: 0;
+}
+.ts-arrowhead {
+  fill: hsl(var(--viz-ink));
+}
+.ts-arrowhead.ts-sig {
+  fill: hsl(var(--signal));
+}
+
+/* ── pills, badges, waypoints ────────────────────────────────────────────── */
+
+.ts-pill {
+  pointer-events: none;
+  transition: opacity 150ms;
+}
+.ts-pill .ts-pill-sh {
+  fill: var(--ts-outline);
+}
+.ts-pill .ts-pill-bg {
+  fill: hsl(var(--card));
+  stroke: var(--ts-outline);
+  stroke-width: 1.2;
+}
+.ts-pill text {
+  font-family: var(--ts-sans);
+  font-weight: 600;
+  fill: hsl(var(--viz-ink));
+  text-anchor: middle;
+}
+.ts-pill.ts-tone-tag .ts-pill-bg {
+  fill: color-mix(in oklab, hsl(var(--viz-cat-2)) 14%, hsl(var(--card)));
+}
+.ts-pill.ts-tone-chg .ts-pill-bg {
+  fill: hsl(var(--signal-muted));
+  stroke: hsl(var(--signal));
+}
+.ts-pill.ts-tone-chg .ts-pill-sh {
+  fill: hsl(var(--signal));
+}
+.ts-pill.ts-tone-import text {
+  font-family: var(--ts-mono);
+  font-weight: 500;
+}
+.ts-pill.ts-off {
+  opacity: 0;
+}
+.ts-wp circle {
+  fill: hsl(var(--signal));
+  stroke: hsl(var(--card));
+  stroke-width: 2;
+}
+.ts-wp text {
+  font: 600 11px var(--ts-mono);
+  fill: hsl(var(--signal-foreground));
+  text-anchor: middle;
+}
+
+/* ── floor rings: active stop, predict answers, spotlight, keyboard focus ── */
+
+.ts-ring {
+  fill: hsl(var(--signal) / 0.1);
+  stroke: hsl(var(--signal));
+  stroke-width: 2.2;
+  pointer-events: none;
+}
+.ts-ring.ts-pulse {
+  animation: ts-ringpulse 2.4s ease-in-out infinite;
+}
+.ts-ring.ts-ring-pick {
+  fill: hsl(var(--signal) / 0.12);
+  stroke: hsl(var(--signal));
+  stroke-width: 2.4;
+}
+.ts-ring.ts-ring-right {
+  fill: hsl(var(--viz-cat-2) / 0.12);
+  stroke: hsl(var(--viz-cat-2));
+  stroke-width: 2.4;
+}
+.ts-ring.ts-ring-wrong {
+  fill: hsl(var(--destructive) / 0.06);
+  stroke: hsl(var(--destructive));
+  stroke-width: 2.4;
+  stroke-dasharray: 5 4;
+}
+.ts-ring.ts-ring-miss {
+  fill: none;
+  stroke: hsl(var(--signal));
+  stroke-width: 2.4;
+  stroke-dasharray: 6 4;
+  animation: ts-blink 1.1s ease-in-out 4;
+}
+.ts-spot {
+  fill: hsl(var(--signal) / 0.1);
+  stroke: hsl(var(--signal));
+  stroke-width: 2.2;
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: ts-spot 1.3s ease-out forwards;
+  pointer-events: none;
+}
+.ts-focusring {
+  fill: none;
+  stroke: hsl(var(--ring));
+  stroke-width: 2.4;
+  stroke-dasharray: 4 3;
+  pointer-events: none;
+}
+@keyframes ts-ringpulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.55; }
+}
+@keyframes ts-blink {
+  0%, 100% { stroke-opacity: 1; }
+  50% { stroke-opacity: 0.25; }
+}
+@keyframes ts-spot {
+  0% { opacity: 0; transform: scale(0.8); }
+  25% { opacity: 1; }
+  100% { opacity: 0; transform: scale(1.4); }
+}
+
+/* ── packets ─────────────────────────────────────────────────────────────── */
+
+.ts-pkt {
+  pointer-events: none;
+}
+.ts-pkt .ts-s {
+  stroke: var(--ts-outline);
+  stroke-width: 1.4;
+  fill: color-mix(in oklab, hsl(var(--viz-cat-4)) var(--ts-mix-pkt), hsl(var(--card)));
+}
+.ts-pkt.ts-back .ts-s {
+  fill: color-mix(in oklab, hsl(var(--viz-cat-2)) var(--ts-mix-pkt), hsl(var(--card)));
+}
+.ts-pop {
+  fill: none;
+  stroke: hsl(var(--viz-cat-2));
+  stroke-width: 1.6;
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: ts-pop 0.45s ease-out forwards;
+  pointer-events: none;
+}
+@keyframes ts-pop {
+  from { opacity: 0.9; transform: scale(0.7); }
+  to { opacity: 0; transform: scale(2.1); }
+}
+
+/* ── depth views: zones, street blocks, stubs, flags, ripple ─────────────── */
+
+.ts-depth {
+  display: none;
+}
+.ts-depth-on .ts-depth {
+  display: inline;
+}
+.ts-depth-on .ts-map {
+  display: none;
+}
+.ts-zone {
+  fill: color-mix(in oklab, hsl(var(--viz-ink-dim)) 6%, transparent);
+  stroke: color-mix(in oklab, hsl(var(--viz-ink-dim)) 45%, transparent);
+  stroke-width: 1.3;
+  stroke-dasharray: 6 5;
+  pointer-events: none;
+}
+.ts-zone-label {
+  font: 500 11px var(--ts-mono);
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  fill: hsl(var(--muted-foreground));
+  pointer-events: none;
+}
+.ts-sb-lab {
+  font: 500 10px var(--ts-mono);
+  fill: hsl(var(--viz-ink));
+  pointer-events: none;
+}
+.ts-sb-lab.ts-cap {
+  font-weight: 600;
+}
+.ts-sb.ts-ghost .ts-sb-lab {
+  fill: hsl(var(--viz-ink) / 0.8);
+}
+.ts-sb.ts-cur .ts-ft {
+  fill: color-mix(in oklab, hsl(var(--signal)) 30%, hsl(var(--card)));
+}
+.ts-sb.ts-cur .ts-outline {
+  stroke: hsl(var(--signal));
+  stroke-width: 2.2;
+}
+.ts-sb.ts-cur .ts-glow {
+  opacity: 0.3;
+}
+.ts-sb.ts-seen .ts-ft {
+  fill: color-mix(in oklab, hsl(var(--signal)) 9%, color-mix(in oklab, hsl(var(--ts-c)) var(--ts-mix-top), hsl(var(--card))));
+}
+.ts-sb.ts-hlt .ts-outline {
+  stroke: hsl(var(--signal));
+  stroke-width: 2.2;
+  stroke-dasharray: 5 3;
+}
+.ts-sb.ts-err .ts-outline {
+  stroke: hsl(var(--destructive));
+}
+.ts-sb.ts-r0 .ts-ft,
+.ts-sb.ts-r0 .ts-sil {
+  fill: color-mix(in oklab, hsl(var(--signal)) 62%, hsl(var(--card)));
+}
+.ts-sb.ts-r0 .ts-fr {
+  fill: color-mix(in oklab, hsl(var(--signal)) 78%, hsl(var(--card)));
+}
+.ts-sb.ts-r1 .ts-ft,
+.ts-sb.ts-r1 .ts-sil {
+  fill: color-mix(in oklab, hsl(var(--signal)) 34%, hsl(var(--card)));
+}
+.ts-sb.ts-r1 .ts-fr {
+  fill: color-mix(in oklab, hsl(var(--signal)) 48%, hsl(var(--card)));
+}
+.ts-sb.ts-r2 .ts-ft,
+.ts-sb.ts-r2 .ts-sil {
+  fill: color-mix(in oklab, hsl(var(--signal)) 18%, hsl(var(--card)));
+}
+.ts-sb.ts-r2 .ts-fr {
+  fill: color-mix(in oklab, hsl(var(--signal)) 28%, hsl(var(--card)));
+}
+.ts-sb.ts-r3 .ts-ft,
+.ts-sb.ts-r3 .ts-sil {
+  fill: color-mix(in oklab, hsl(var(--signal)) 9%, hsl(var(--card)));
+}
+.ts-sb.ts-r3 .ts-fr {
+  fill: color-mix(in oklab, hsl(var(--signal)) 16%, hsl(var(--card)));
+}
+.ts-sb.ts-r0 .ts-outline,
+.ts-sb.ts-r1 .ts-outline,
+.ts-sb.ts-r2 .ts-outline,
+.ts-sb.ts-r3 .ts-outline {
+  stroke: hsl(var(--signal));
+}
+.ts-sb.ts-ahead {
+  opacity: 0.16;
+}
+.ts-sb.ts-ahead .ts-sb-lab {
+  visibility: hidden;
+}
+.ts-sb.ts-pulse .ts-outline {
+  stroke: hsl(var(--signal));
+  stroke-width: 2.6;
+  animation: ts-blink 1.1s ease-in-out 4;
+}
+.ts-sb.ts-focused .ts-outline {
+  stroke: hsl(var(--ring));
+  stroke-width: 2.6;
+  stroke-dasharray: none;
+}
+.ts-veil .ts-sb:not(.ts-l0) {
+  opacity: 0.05;
+}
+.ts-veil .ts-sb:not(.ts-l0) .ts-sb-lab {
+  visibility: hidden;
+}
+/* towers and plates are not selectable: no pointer (DESIGN.md: a pointer cursor is a promise) */
+.ts-sb.ts-tower,
+.ts-sb.ts-plate {
+  cursor: inherit;
+}
+.ts-sb.ts-plate {
+  pointer-events: none;
+}
+.ts-flag {
+  fill: hsl(var(--signal));
+  stroke: var(--ts-outline);
+  stroke-width: 1;
+  stroke-linejoin: round;
+}
+.ts-pole {
+  stroke: var(--ts-outline);
+  stroke-width: 1.5;
+  stroke-linecap: round;
+}
+.ts-ripple {
+  fill: none;
+  stroke: hsl(var(--signal));
+  stroke-width: 2;
+  pointer-events: none;
+}
+.ts-spkt {
+  pointer-events: none;
+}
+.ts-spkt .ts-s {
+  stroke: var(--ts-outline);
+  stroke-width: 1.3;
+  stroke-linejoin: round;
+  fill: color-mix(in oklab, hsl(var(--viz-cat-4)) var(--ts-mix-pkt), hsl(var(--card)));
+}
+.ts-spkt .ts-s.ts-r {
+  fill: color-mix(in oklab, hsl(var(--viz-cat-4)) 82%, hsl(var(--card)));
+}
+.ts-spkt .ts-s.ts-t {
+  fill: color-mix(in oklab, hsl(var(--viz-cat-4)) 40%, hsl(var(--card)));
+}
+
+/* ── the 10 px type floor: text that would render smaller is hidden ──────── */
+/* The engine sets .ts-lod-<size> on the svg when size × zoom < 10 px. */
+
+.ts-lod-14 .ts-fs-14,
+.ts-lod-12-5 .ts-fs-12-5,
+.ts-lod-11-5 .ts-fs-11-5,
+.ts-lod-11 .ts-fs-11,
+.ts-lod-10-45 .ts-fs-10-45,
+.ts-lod-10 .ts-fs-10 {
+  visibility: hidden;
+}
+
+/* ── minimap (the chrome supplies its frame) ─────────────────────────────── */
+
+.ts-minimap {
+  display: block;
+  width: 100%;
+  height: 96px;
+  cursor: pointer;
+}
+.ts-minimap.ts-mm-locked {
+  cursor: default;
+  pointer-events: none;
+}
+.ts-mm-node {
+  fill: hsl(var(--viz-ink-dim) / 0.35);
+}
+.ts-mm-node.ts-v {
+  fill: hsl(var(--viz-ink) / 0.75);
+}
+.ts-mm-node.ts-a {
+  fill: hsl(var(--signal));
+}
+.ts-mm-node.ts-g {
+  fill: hsl(var(--viz-ink-dim) / 0.18);
+}
+.ts-mm-link {
+  fill: none;
+  stroke: hsl(var(--viz-ink-dim) / 0.3);
+  stroke-width: 1;
+}
+.ts-mm-link.ts-t {
+  stroke: hsl(var(--signal) / 0.8);
+  stroke-width: 1.6;
+}
+.ts-mm-cam {
+  fill: hsl(var(--signal) / 0.05);
+  stroke: hsl(var(--signal) / 0.75);
+  stroke-width: 1;
+}
+.ts-mm-cam.ts-all,
+.ts-mm-locked .ts-mm-cam {
+  opacity: 0;
+}
+
+/* ── reduced motion: no transitions, no pulses, no one-shot effects ──────── */
+
+@media (prefers-reduced-motion: reduce) {
+  .ts-scene *,
+  .ts-minimap * {
+    transition: none !important;
+  }
+  .ts-spot,
+  .ts-pop,
+  .ts-ripple,
+  .ts-ring.ts-pulse,
+  .ts-ring.ts-ring-miss,
+  .ts-sb.ts-pulse .ts-outline {
+    animation: none !important;
+  }
+}
+.ts-reduced .ts-scene *,
+.ts-reduced .ts-minimap * {
+  transition: none !important;
+}
+.ts-reduced .ts-spot,
+.ts-reduced .ts-pop,
+.ts-reduced .ts-ripple,
+.ts-reduced .ts-ring.ts-pulse,
+.ts-reduced .ts-ring.ts-ring-miss,
+.ts-reduced .ts-sb.ts-pulse .ts-outline {
+  animation: none !important;
+}

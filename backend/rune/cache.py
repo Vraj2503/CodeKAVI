@@ -19,6 +19,7 @@ from cachetools import LRUCache, TTLCache
 
 from rune.fact_store import FactStore
 from rune.settings import settings
+from rune.tour.store import TourStore
 
 logger = logging.getLogger(__name__)
 
@@ -57,7 +58,8 @@ ANALYSIS_VERSION = "3"
 #   4: T32, the module graph is grouped as deep as each repo needs, not by top-level folder
 #   5: T16, per-file facts (purpose line, symbols with their complexity) written to the fact store
 #   6: T14/T15, import edges carry the names they import (specifiers)
-PIPELINE_VERSION = 6
+#   7: Tour call traces built from the analysis's parsed symbols and imports
+PIPELINE_VERSION = 7
 
 # Writes to one repo's record are serialized by a lock picked from this pool
 # (striped by repo_id, so the pool stays fixed-size however many repos pass
@@ -148,6 +150,8 @@ class AnalysisCache:
 
         # T16: per-file facts (purpose, symbols) live beside the records, never in them.
         self.facts = FactStore(self._get_redis, self._get_supabase)
+        # The Tour's call traces and prose live beside the records too, never in them.
+        self.tour = TourStore(self._get_redis, self._get_supabase)
 
     # ── Redis connection (lazy) ──
 
@@ -302,6 +306,7 @@ class AnalysisCache:
             self._redis_delete(repo_id)
             self._supabase_delete(repo_id)
         self.facts.delete(repo_id)
+        self.tour.delete(repo_id)
 
     def _write_lock(self, repo_id: str) -> threading.Lock:
         return self._write_locks[hash(repo_id) % _WRITE_LOCK_STRIPES]

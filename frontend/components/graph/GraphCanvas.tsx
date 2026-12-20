@@ -6,7 +6,6 @@ import {
   useEffect,
   useMemo,
   useReducer,
-  useRef,
   useState,
 } from "react";
 import {
@@ -14,17 +13,13 @@ import {
   ReactFlowProvider,
   Background,
   Controls,
-  useReactFlow,
   type NodeTypes,
   type EdgeTypes,
   type NodeMouseHandler,
 } from "@xyflow/react";
 import { useTheme } from "@/components/ui/theme-provider";
-import { useRepo } from "@/components/RepoProvider";
 import { useRepoGraph } from "@/hooks/useRepoGraph";
 import { FailureState } from "@/components/FailureState";
-import { useTour } from "@/hooks/useTour";
-import { useQuestionTour } from "@/hooks/useQuestionTour";
 import {
   graphViewReducer,
   initialGraphViewState,
@@ -44,7 +39,6 @@ import {
   containerSize,
   type LayoutResult,
 } from "@/lib/graph/elkLayout";
-import { runCameraTrap } from "@/lib/graph/cameraTrap";
 import type { GraphFlag } from "@/lib/graph/flags";
 import { FileNode } from "./FileNode";
 import { ContainerNode } from "./ContainerNode";
@@ -53,9 +47,7 @@ import { PortalNode } from "./PortalNode";
 import { GraphBreadcrumb } from "./GraphBreadcrumb";
 import { FlagFilter } from "./FlagFilter";
 import { NodePanel } from "./NodePanel";
-import { TourPanel } from "./TourPanel";
 import { CountEdge } from "./CountEdge";
-import type { TourMode, TourStep } from "@/lib/api";
 
 const NODE_TYPES: NodeTypes = {
   layer: LayerNode,
@@ -68,10 +60,6 @@ const EDGE_TYPES: EdgeTypes = {
   countEdge: CountEdge,
 };
 
-// Floor is the three mode pills fitting on one row: 360 minus the panel's `p-3`
-// leaves 336px of content, which clears them.
-const TOUR_WIDTH = 360;
-
 export interface GraphCanvasProps {
   repoId: string;
 }
@@ -80,13 +68,12 @@ function GraphCanvasInner({ repoId }: GraphCanvasProps) {
   const { status, data: payload, failure, retry } = useRepoGraph(repoId);
   const [state, dispatch] = useReducer(graphViewReducer, initialGraphViewState);
 
-  // Pre-load the ELK bundle on mount so the first drill-in / tour step doesn't
-  // pay the ~1MB bundle + init cold start.
+  // Pre-load the ELK bundle on mount so the first drill-in doesn't pay the
+  // ~1MB bundle + init cold start.
   useEffect(() => {
     warmElkLayout();
   }, []);
 
-  const reactFlow = useReactFlow();
   // Native React Flow chrome (Background, Controls, attribution) ships with its
   // own light-only default theme and doesn't read the app's CSS class — without
   // this it renders near-invisible on the dark surface (review: zoom controls
@@ -242,72 +229,6 @@ function GraphCanvasInner({ repoId }: GraphCanvasProps) {
     );
   }, []);
 
-  const [tourOpen, setTourOpen] = useState(false);
-  const [tourMode, setTourMode] = useState<TourMode>("learn");
-  const [tourQuestion, setTourQuestion] = useState<string | null>(null);
-  const modeTour = useTour(repoId, tourMode);
-  const questionTour = useQuestionTour(repoId, tourQuestion);
-  const tour = tourQuestion ? questionTour : modeTour;
-
-  const { sidebarCollapsed, setSidebarCollapsed } = useRepo();
-  const prevSidebarCollapsed = useRef(sidebarCollapsed);
-  useEffect(() => {
-    if (tourOpen) {
-      prevSidebarCollapsed.current = sidebarCollapsed;
-      setSidebarCollapsed(true);
-    } else {
-      setSidebarCollapsed(prevSidebarCollapsed.current);
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tourOpen]);
-
-  // Bring a tour step's file into view: open its layer/container so the node
-  // exists at all, then hand off to the E7 camera trap (lib/graph/cameraTrap)
-  // to frame it once it has measured dimensions.
-  const cameraTrapCancelRef = useRef<(() => void) | null>(null);
-  // The container this tour last auto-expanded, so the next step can collapse
-  // it. Without this, expandedContainers (and the React Flow node set rebuilt
-  // on every step via selectedFileId) grows monotonically across a tour and
-  // eventually exhausts the JS heap on a sizable repo.
-  const tourContainerRef = useRef<string | null>(null);
-  const handleTourStepChange = useCallback(
-    (step: TourStep) => {
-      const fileId = step.node_ids[0];
-      if (!fileId || !payload) return;
-      const file = payload.files.find((f) => f.id === fileId);
-      if (!file) return;
-
-      if (file.layer_id && file.layer_id !== state.activeLayerId) {
-        dispatch({ type: "open_layer", layerId: file.layer_id });
-        // open_layer clears expandedContainers, so nothing to collapse.
-        tourContainerRef.current = null;
-      }
-      // Collapse the previous step's container (only if it's still open and
-      // isn't the one we're about to focus) to keep the tour to one container.
-      const prev = tourContainerRef.current;
-      if (
-        prev &&
-        prev !== file.container_id &&
-        state.expandedContainers.has(prev)
-      ) {
-        dispatch({ type: "toggle_container", containerId: prev });
-      }
-      if (
-        file.container_id &&
-        !state.expandedContainers.has(file.container_id)
-      ) {
-        dispatch({ type: "toggle_container", containerId: file.container_id });
-      }
-      tourContainerRef.current = file.container_id ?? null;
-      dispatch({ type: "select_file", fileId: file.id });
-
-      cameraTrapCancelRef.current?.();
-      cameraTrapCancelRef.current = runCameraTrap(reactFlow, file.id);
-    },
-    [payload, state.activeLayerId, state.expandedContainers, reactFlow],
-  );
-  useEffect(() => () => cameraTrapCancelRef.current?.(), []);
-
   const { nodes, edges } = useMemo(() => {
     if (!payload) return { nodes: [], edges: [] };
     if (!state.activeLayerId) {
@@ -398,7 +319,7 @@ function GraphCanvasInner({ repoId }: GraphCanvasProps) {
   return (
     <div className="flex h-full w-full">
       {/* Canvas region: the absolutely-positioned chrome below resolves against
-          this box, not the window, so it can't slide under the docked tour. */}
+          this box, not the window. */}
       <div className="relative min-w-0 flex-1">
         {/*
           Toolbar and notices share ONE absolutely-positioned column.
@@ -422,14 +343,6 @@ function GraphCanvasInner({ repoId }: GraphCanvasProps) {
             activeFlags={state.activeFlags}
             onToggle={toggleFlag}
           />
-          <button
-            type="button"
-            onClick={() => setTourOpen((open) => !open)}
-            aria-pressed={tourOpen}
-            className="w-fit rounded-full border bg-card px-2 py-1 font-mono text-xs text-muted-foreground transition-colors hover:text-foreground"
-          >
-            {tourOpen ? "Exit tour" : "Start tour"}
-          </button>
         </div>
         {(hasNoEdges || showLargeRepoNotice || usedLayoutFallback) && (
           <div className="pointer-events-auto mx-auto flex w-full max-w-xs flex-col items-center gap-2">
@@ -474,7 +387,7 @@ function GraphCanvasInner({ repoId }: GraphCanvasProps) {
             Laying out…
           </div>
         )}
-        {selectedFile && !tourOpen && (
+        {selectedFile && (
           <div className="absolute right-3 top-3 z-10 w-80">
             <NodePanel
               file={selectedFile}
@@ -484,27 +397,6 @@ function GraphCanvasInner({ repoId }: GraphCanvasProps) {
           </div>
         )}
       </div>
-      {tourOpen && (
-        <div className="h-full shrink-0" style={{ width: TOUR_WIDTH }}>
-          <TourPanel
-            repoId={repoId}
-            mode={tourMode}
-            onModeChange={(m) => {
-              setTourQuestion(null);
-              setTourMode(m);
-            }}
-            status={tour.status}
-            steps={tour.steps}
-            error={tour.error}
-            onClose={() => setTourOpen(false)}
-            onStepChange={handleTourStepChange}
-            deletedCount={modeTour.deletedCount}
-            activeQuestion={tourQuestion}
-            onAskQuestion={setTourQuestion}
-            onClearQuestion={() => setTourQuestion(null)}
-          />
-        </div>
-      )}
     </div>
   );
 }

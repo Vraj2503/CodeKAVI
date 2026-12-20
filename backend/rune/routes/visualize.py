@@ -9,7 +9,6 @@ Endpoints:
     GET  /visualize/complexity/{repo_id}    — Complexity treemap data
     POST /visualize/architecture/{repo_id}  — Responsibility-level architecture graph (v2)
     GET  /visualize/architecture/{repo_id}  — Legacy file-level architecture graph
-    GET  /visualize/dataflow/{repo_id}      — Data flow diagram (entry-point graph)
     POST /visualize/mindmap/{repo_id}       — Mind map (static or LLM-enhanced)
     GET  /visualize/knowledge/{repo_id}     — Symbol-level graph (+ cached concept overlay)
     POST /visualize/knowledge/{repo_id}     — Concept overlay (static or LLM-enhanced)
@@ -28,15 +27,15 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel
 
 from rune.analyzer import SUPPORTED_LANGUAGES
-from rune.architecture import build_architecture_manifest, external_services
+from rune.architecture import build_architecture_manifest
 from rune.architecture_models import ArchitectureRequest, ArchitectureResponse
 from rune.architecture_rules import format_evidence_sentence
 from rune.auth import verify_supabase_token
 from rune.cache import AnalysisCache
 from rune.config import detect_layer as _detect_layer
-from rune.config import is_test_path, shown_in_views
+from rune.config import shown_in_views
 from rune.fact_store import facts_repo_id, file_description, top_symbols
-from rune.graph import ROLE_TO_LAYER, choose_modules, export_graph_json
+from rune.graph import choose_modules, export_graph_json
 from rune.limiter import per_minute
 from rune.llm.prompts import UNTRUSTED_CODE_DISCLAIMER
 from rune.routes._errors import internal_error
@@ -745,206 +744,6 @@ async def visualize_architecture(
 
 
 # ─────────────────────────────────────────
-# 4. Data Flow Diagram (NO LLM)
-# ─────────────────────────────────────────
-
-
-# The imports the dataflow LLM sees. They used to be the first 30 files in
-# dict order (alphabetical, more or less) with only the first import of each,
-# as bare `a -> b` pairs: 30 of CodeKAVI's 383 edges, and no hint of what any
-# file does, while the prompt asked the model to cite files by role.
-DATAFLOW_MAX_IMPORT_LINES = 60
-DATAFLOW_MAX_IMPORTS_PER_FILE = 6
-
-
-def _dataflow_import_lines(dep_data: dict[str, Any], file_profiles: list[dict[str, Any]]) -> list[str]:
-    """One labelled line per import edge, for the dataflow prompt.
-
-    Entry points first, then every other file by importance, each with up to
-    DATAFLOW_MAX_IMPORTS_PER_FILE of its imports, most important first. Test
-    files are left out at both ends: they import everything and carry no data
-    flow. Each file is labelled with what it does — its classifier role when
-    that names an architectural one, else its layer from the path (the rule the
-    architecture view uses), else nothing — so the model can group files into
-    stages and cite real paths.
-    """
-    profiles = {p["path"]: p for p in file_profiles if p.get("path")}
-    adjacency = dep_data.get("adjacency") or {}
-    # T37: what crosses each import (T14/T15), so a line says more than "a uses b".
-    names: dict[tuple[str, str], list[str]] = {}
-    for edge in dep_data.get("edges") or []:
-        if edge.get("specifiers"):
-            names.setdefault((edge.get("source"), edge.get("target")), []).extend(edge["specifiers"])
-
-    def importance(path: str) -> float:
-        return float((profiles.get(path) or {}).get("importance_score") or 0)
-
-    def labelled(path: str) -> str:
-        profile = profiles.get(path) or {}
-        role = profile.get("role") or ""
-        if ROLE_TO_LAYER.get(role, "other") != "other":
-            return f"{path} [{profile.get('role_label') or role}]"
-        layer = _detect_layer(path)
-        return path if layer == "other" else f"{path} [{layer}]"  # "[other]" tells the model nothing
-
-    entries = [ep.get("file", "") for ep in dep_data.get("entry_points") or []]
-    entries = list(dict.fromkeys(p for p in entries if p in adjacency and not is_test_path(p)))
-    others = sorted(
-        (p for p in adjacency if p not in entries and not is_test_path(p)), key=lambda p: (-importance(p), p)
-    )
-
-    lines: list[str] = []
-    for source in [*entries, *others]:
-        targets = adjacency[source]
-        targets = targets if isinstance(targets, list | set | tuple) else [targets]
-        ranked = sorted((t for t in targets if t != source and not is_test_path(t)), key=lambda t: (-importance(t), t))
-        for target in ranked[:DATAFLOW_MAX_IMPORTS_PER_FILE]:
-            crossing = list(dict.fromkeys(names.get((source, target), [])))
-            uses = f" (uses {', '.join(crossing[:4])}{', ...' if len(crossing) > 4 else ''})" if crossing else ""
-            lines.append(f"{labelled(source)} -> {labelled(target)}{uses}")
-            if len(lines) == DATAFLOW_MAX_IMPORT_LINES:
-                return lines
-    return lines
-
-
-#: Files whose purpose the data-flow prompt carries (T37).
-_DATAFLOW_FACT_FILES = 40
-
-
-def _paths_in(line: str) -> list[str]:
-    """The two paths of an import line `a [role] -> b [role] (uses x)`."""
-    return [part.strip().split(" [")[0].split(" (uses ")[0] for part in line.split(" -> ", 1)]
-
-
-@router.get("/visualize/dataflow/{repo_id}", dependencies=[Depends(per_minute(30))])
-async def visualize_dataflow(
-    request: Request,
-    repo_id: str,
-    cache: AnalysisCache = Depends(get_cache),
-    user_id: str = Depends(verify_supabase_token),
-):
-    """
-    Build a semantic data flow diagram: static role-based grouping enriched
-    with an LLM pass (cached after the first call). Falls back to the
-    static-only result — with a `fallback_reason` on the metadata — if the
-    LLM call fails, returns invalid JSON, or the user is out of quota.
-    """
-    result, _ = await _load_repo(repo_id, cache, user_id)
-    analysis = result.get("dep_data", {})
-    file_profiles = result.get("file_profiles", [])
-
-    from rune.classifier import detect_repo_type, summarize_roles
-    from rune.graph import export_semantic_dataflow
-    from rune.pipeline_models import DepGraph, FileProfile
-
-    profile_objs = [FileProfile(**fp) for fp in file_profiles]
-    dep_graph_obj = (
-        DepGraph(**analysis)
-        if analysis
-        else DepGraph(
-            edges=[],
-            adjacency={},
-            reverse_adjacency={},
-            file_imports={},
-            entry_points=[],
-            file_signals={},
-            central_files=[],
-            stats={},
-        )
-    )
-    repo_type = detect_repo_type(profile_objs, dep_graph_obj)
-
-    dataflow_data = export_semantic_dataflow(analysis, file_profiles)
-    fallback_reason: str | None = None
-
-    cached_llm = result.get("dataflow_llm")
-    if cached_llm:
-        # Re-normalize cached LLM structure against the current analyzer output.
-        # This backfills new evidence fields (such as detected technologies)
-        # without spending another LLM request.
-        refreshed = export_semantic_dataflow(analysis, file_profiles, llm_enrichment=cached_llm)
-        dataflow_data = refreshed if refreshed["metadata"]["is_llm_enriched"] else cached_llm
-    else:
-        from rune.quota import get_token_tracker
-
-        tracker = get_token_tracker()
-        if not tracker.check_quota(user_id):
-            fallback_reason = "quota_exceeded"
-        else:
-            try:
-                from rune.llm.prompts import SYSTEM_DATAFLOW_ANALYST, build_dataflow_prompt
-                from rune.llm.providers import get_provider
-
-                role_summary = summarize_roles(profile_objs)["role_counts"]
-                adjacency_summary = _dataflow_import_lines(analysis, file_profiles)
-                languages = sorted({fp.get("language", "Unknown") for fp in file_profiles})
-                entry_points = [
-                    ep["file"]
-                    for ep in analysis.get("entry_points", [])
-                    if ep.get("file") and not is_test_path(ep["file"])
-                ]
-
-                # T37: what the files in the sample are for, and the services the code calls.
-                listed = list(
-                    dict.fromkeys([*entry_points, *(p for line in adjacency_summary for p in _paths_in(line))])
-                )
-                facts = await run_sync(cache.facts.get, facts_repo_id(result, repo_id), listed[:_DATAFLOW_FACT_FILES])
-                file_notes = [
-                    f"{path}: {text}"
-                    + (
-                        f" (serves {', '.join(routes[:3])})"
-                        if (routes := (facts.get(path) or {}).get("routes"))
-                        else ""
-                    )
-                    for path in listed[:_DATAFLOW_FACT_FILES]
-                    if (text := file_description(facts.get(path))[0])
-                ]
-                services = [
-                    f"{service} (called from {', '.join(paths[:2])}{', ...' if len(paths) > 2 else ''})"
-                    for service, paths in external_services(analysis.get("file_imports") or {}).items()
-                ]
-                prompt = build_dataflow_prompt(
-                    entry_points=entry_points,
-                    role_summary=role_summary,
-                    adjacency_summary=adjacency_summary,
-                    languages=languages,
-                    repo_type=repo_type,
-                    file_notes=file_notes,
-                    external_services=services,
-                )
-                provider = get_provider("data_flow")
-                response, _usage = await provider.generate_with_usage(
-                    system_prompt=SYSTEM_DATAFLOW_ANALYST,
-                    user_prompt=prompt,
-                    temperature=0.2,
-                    max_tokens=2500,
-                    json_mode=True,
-                    user_id=user_id,
-                )
-                parsed = json.loads(response)
-                enriched = export_semantic_dataflow(analysis, file_profiles, llm_enrichment=parsed)
-                if enriched["metadata"]["is_llm_enriched"]:
-                    dataflow_data = enriched
-                    # Save only this key, onto the record as it is now: `result` was
-                    # loaded before the LLM call, and indexing may have recorded its
-                    # outcome since (T23).
-                    await run_sync(cache.update, repo_id, {"dataflow_llm": enriched})
-                else:
-                    fallback_reason = "invalid_llm_response"
-            except Exception as e:
-                logger.warning(f"Data flow LLM generation failed, using static fallback: {e}")
-                fallback_reason = "llm_failed"
-
-    if fallback_reason:
-        dataflow_data = {**dataflow_data, "metadata": {**dataflow_data["metadata"], "fallback_reason": fallback_reason}}
-
-    return {
-        "type": "flow_diagram",
-        "data": dataflow_data,
-    }
-
-
-# ─────────────────────────────────────────
 # 5. Mind Map (Static by default, LLM optional)
 # ─────────────────────────────────────────
 
@@ -1585,7 +1384,6 @@ async def explain_visualization(
         "dependencies": lambda: _explain_prompt_dependencies(analysis),
         "complexity": lambda: _explain_prompt_complexity(classification),
         "architecture": lambda: _explain_prompt_architecture(result, body.repo_id, facts),
-        "dataflow": lambda: _explain_prompt_dataflow(analysis, facts),
         "mindmap": lambda: _explain_prompt_mindmap(ranked, facts),
         "concentric_radar": lambda: _explain_prompt_radar(ranked, facts),
     }
@@ -1712,27 +1510,6 @@ def _explain_prompt_architecture(result: dict, repo_id: str, facts: dict[str, di
     lines.append(
         "\nExplain the architectural pattern, what each component is responsible for, and how they communicate."
     )
-    return "\n".join(lines)
-
-
-def _explain_prompt_dataflow(analysis: dict, facts: dict[str, dict]) -> str:
-    """Entry points with what they are for and the routes they serve, and what each imports (T35)."""
-    entry_points = [ep for ep in analysis.get("entry_points", []) if ep.get("file") and not is_test_path(ep["file"])][
-        :8
-    ]
-    adjacency = analysis.get("adjacency", {}) or {}
-    lines = [f"Data flow from {len(entry_points)} entry points:"]
-    for ep in entry_points:
-        path = ep["file"]
-        routes = (facts.get(path) or {}).get("routes") or []
-        line = f"- {_described(path, facts)}"
-        if routes:
-            line += f" | serves {', '.join(routes[:4])}"
-        targets = sorted(adjacency.get(path, []) or [])[:5]
-        if targets:
-            line += f" | imports {', '.join(targets)}"
-        lines.append(line)
-    lines.append("\nTrace the main data flows and explain how requests are processed, naming the files involved.")
     return "\n".join(lines)
 
 
@@ -1890,7 +1667,8 @@ async def enrich_knowledge_graph(
         return {"type": "knowledge", "data": _with_concepts(graph, _empty_concepts("llm_failed"))}
 
     if overlay["descriptions"]:
-        # Only this key, onto the record as it is now — see the dataflow route (T23).
+        # Save only this key, onto the record as it is now: `result` was loaded
+        # before the LLM call, and indexing may have recorded its outcome since (T23).
         await run_sync(cache.update, repo_id, {"knowledge_llm": overlay})
 
     return {"type": "knowledge", "data": _with_concepts(graph, overlay)}

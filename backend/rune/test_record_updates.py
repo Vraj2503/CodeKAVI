@@ -98,25 +98,6 @@ def test_a_knowledge_overlay_saved_after_indexing_finished_keeps_complete(cache,
     assert saved["knowledge_llm"]["descriptions"] == [description]
 
 
-def test_a_dataflow_overlay_saved_after_indexing_finished_keeps_complete(cache, client, monkeypatch):
-    flow = {
-        "repo_type": "web_app",
-        "nodes": [{"id": "api", "label": "API", "type": "io"}, {"id": "db", "label": "DB", "type": "data_store"}],
-        "edges": [{"source": "api", "target": "db", "data_type": "db"}],
-    }
-    provider = IndexingFinishesMidCall(cache, flow)
-    monkeypatch.setattr("rune.llm.providers.get_provider", lambda task: provider)
-
-    response = client.get(f"/api/visualize/dataflow/{REPO}")
-
-    assert response.status_code == 200
-    assert response.json()["data"]["metadata"]["is_llm_enriched"] is True
-    saved = cache.get(REPO)
-    assert saved is not None
-    assert saved["index_status"]["status"] == "complete"
-    assert saved["dataflow_llm"]["metadata"]["is_llm_enriched"] is True
-
-
 # ── AnalysisCache.update ──
 
 
@@ -144,14 +125,14 @@ def test_one_repos_writes_reach_the_persistent_tier_in_order(cache, monkeypatch)
 
     def slow_first_upload(repo_id: str, json_str: str, repo_name: str, owner: str) -> None:
         record = json.loads(json_str)
-        if "dataflow_llm" in record and record["index_status"]["status"] == "pending":
+        if "knowledge_llm" in record and record["index_status"]["status"] == "pending":
             first_uploading.set()
             release_first.wait(timeout=5)
         uploads.append(record)
 
     monkeypatch.setattr(cache, "_supabase_set_raw", slow_first_upload)
 
-    first = threading.Thread(target=cache.update, args=(REPO, {"dataflow_llm": {"nodes": []}}))
+    first = threading.Thread(target=cache.update, args=(REPO, {"knowledge_llm": {"descriptions": []}}))
     second = threading.Thread(target=cache.update, args=(REPO, {"index_status": make_status("complete")}))
     first.start()
     assert first_uploading.wait(timeout=5)
@@ -163,4 +144,4 @@ def test_one_repos_writes_reach_the_persistent_tier_in_order(cache, monkeypatch)
 
     last = uploads[-1]
     assert last["index_status"]["status"] == "complete"
-    assert last["dataflow_llm"] == {"nodes": []}
+    assert last["knowledge_llm"] == {"descriptions": []}

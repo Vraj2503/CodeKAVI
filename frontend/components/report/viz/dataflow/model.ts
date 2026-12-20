@@ -1,7 +1,7 @@
 // dataflow/model.ts — prop shape → xyflow shapes + types
 import type { Node, Edge } from "@xyflow/react";
 
-// ── Public contract (matches backend normalize_flow_node) ──────────────
+// ── Public contract ─────────────────────────────────────────────────────
 
 export type NodeKind =
   | "start"
