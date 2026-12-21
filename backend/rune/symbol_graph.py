@@ -143,12 +143,42 @@ def _node_id(path: str, name: str) -> str:
     return f"{path}::{name}"
 
 
-def http_route(decorators: list[str] | None) -> str | None:
+def http_route(decorators: list[str] | None, prefix: str | None = None) -> str | None:
+    """`METHOD /path` for a route handler, else None. `prefix` is the router's own
+    (`APIRouter(prefix="/users")`, recorded on the symbol as `route_prefix`): FastAPI
+    serves the path at prefix + path, so two routers' `@router.get("/")` stay apart."""
     for decorator in decorators or []:
         match = _ROUTE_DECORATOR.search(decorator)
         if match:
-            return f"{match.group(1).upper()} {match.group(2)}"
+            return f"{match.group(1).upper()} {(prefix or '')}{match.group(2)}"
     return None
+
+
+def module_level_functions(path: str, symbols: list[dict[str, Any]]) -> frozenset[str]:
+    """Names in a Python file whose first definition is a function outside every class.
+
+    A receiver call, `crud.create_user()`, can't reach one of these from the same file:
+    the receiver is another module or an object, never this file's own function. Name
+    resolution tries the caller's file first, so without this the call binds to a route
+    handler that happens to share the name. Methods count by span as well as by kind,
+    because a decorated method (`@staticmethod`) is recorded as a function.
+    """
+    if _FAMILY_BY_EXTENSION.get("." + path.rsplit(".", 1)[-1].lower()) != "python":
+        return frozenset()
+    classes = [(s.get("line") or 0, s.get("end_line") or 0) for s in symbols if s.get("kind") == "class"]
+    seen: set[str] = set()
+    names: set[str] = set()
+    for symbol in symbols:
+        name = symbol.get("name")
+        if not name or name in seen:
+            continue
+        seen.add(name)
+        if symbol.get("kind") != "function":
+            continue
+        line = symbol.get("line") or 0
+        if not any(start < line <= end for start, end in classes):
+            names.add(name)
+    return frozenset(names)
 
 
 # ── Per-symbol importance ──
@@ -357,7 +387,7 @@ def build_symbol_graph(
                 "doc": symbol.get("doc"),
                 "signature": symbol.get("signature"),
                 "is_async": bool(symbol.get("is_async")),
-                "http": http_route(symbol.get("decorators")),
+                "http": http_route(symbol.get("decorators"), symbol.get("route_prefix")),
                 "external_calls": [],
                 "effects": [],
                 "in_degree": 0,
@@ -370,9 +400,11 @@ def build_symbol_graph(
             decorators_by_id[node_id] = symbol.get("decorators") or []
 
     # ── Resolution ──
+    module_functions = {path: module_level_functions(path, symbols) for path, symbols in symbols_by_file.items()}
+
     def resolve(name: str, from_path: str, bare: bool) -> str | None:
         same_file = by_file_name.get((from_path, name))
-        if same_file is not None:
+        if same_file is not None and (bare or name not in module_functions.get(from_path, ())):
             return same_file
         # Past the same file, a bare method name is a receiver we cannot type:
         # `some_dict.get(k)` would otherwise bind to whatever class happens to

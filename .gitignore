@@ -38,7 +38,8 @@ coverage.xml
 
 # Node modules (defense-in-depth for root-level git add)
 node_modules/
-supabase_migrations/
+/backend/supabase_migrations/*
+!/backend/supabase_migrations/004_tour.sql
 
 #cache
 .rune-fingerprints/

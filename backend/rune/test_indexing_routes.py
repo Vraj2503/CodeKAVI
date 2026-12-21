@@ -185,6 +185,76 @@ def test_analyze_stamps_index_status_and_only_schedules_indexing_when_configured
     assert pipeline == ([(NEW, clone["clone_path"], cache)] if enabled else [])
 
 
+@pytest.mark.parametrize("route", ["/api/analyze", "/api/analyze/stream"])
+@pytest.mark.parametrize("earlier", [False, True])
+def test_only_an_analysis_with_earlier_fingerprints_records_a_change_map(
+    app, cache, clone, pipeline, monkeypatch, route, earlier
+):
+    _configure_indexing(monkeypatch, False)
+    previous = {"a.py": SimpleNamespace(change_type="NONE")} if earlier else {}
+    monkeypatch.setattr(fingerprint, "load_fingerprints", lambda repo_id: previous)
+
+    response = client_for(app, "user-b").post(route, json={"github_url": URL})
+
+    assert response.status_code == 200, response.text
+    # None: the Tour says there's no earlier analysis instead of listing every file as changed.
+    assert cache.get(NEW)["last_change_map"] == ({"a.py": "DELETED"} if earlier else None)
+
+
+class _Sessions:
+    """Answers sessions.select(...).eq(...)...execute() with fixed rows, recording the filters."""
+
+    def __init__(self, rows):
+        self.rows, self.filters = rows, []
+
+    def table(self, name):
+        assert name == "sessions"
+        return self
+
+    def select(self, *_):
+        return self
+
+    def eq(self, column, value):
+        self.filters.append((column, value))
+        return self
+
+    def neq(self, column, value):
+        self.filters.append((column, "!" + value))
+        return self
+
+    def order(self, *_, **__):
+        return self
+
+    def limit(self, _):
+        return self
+
+    def execute(self):
+        return SimpleNamespace(data=self.rows)
+
+
+def test_the_change_baseline_is_the_users_latest_earlier_analysis_with_fingerprints(cache, monkeypatch):
+    sessions = _Sessions([{"repo_id": "../../etc/x"}, {"repo_id": ORIGIN}, {"repo_id": ROOT}])
+    monkeypatch.setattr(cache, "supabase_client", lambda: sessions)
+    stored = {ROOT: {"a.py": "root"}, ORIGIN: {}}  # ORIGIN's fingerprints are gone
+    asked: list[str] = []
+
+    def load(rid: str) -> dict:
+        asked.append(rid)
+        return stored.get(rid, {})
+
+    monkeypatch.setattr(fingerprint, "load_fingerprints", load)
+
+    found = analyze_routes._earlier_fingerprints(cache, "user-b", "octo", "demo", NEW)
+
+    assert found == {"a.py": "root"}
+    assert asked == [ORIGIN, ROOT]  # the malformed id never names a file
+    assert ("user_id", "user-b") in sessions.filters and ("repo_id", "!" + NEW) in sessions.filters
+
+
+def test_without_supabase_there_is_no_change_baseline(cache):
+    assert analyze_routes._earlier_fingerprints(cache, "user-b", "octo", "demo", NEW) == {}
+
+
 @pytest.mark.parametrize("enabled", [True, False])
 def test_the_stream_reports_index_status_in_its_final_event(app, cache, clone, pipeline, monkeypatch, enabled):
     _configure_indexing(monkeypatch, enabled)

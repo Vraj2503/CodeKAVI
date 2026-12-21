@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from rune.architecture import build_architecture_manifest
+from rune.architecture import build_architecture_manifest, external_services
 from rune.architecture_models import ArchitectureEvidence, ArchitectureNode
 from rune.architecture_rules import format_evidence_sentence, match_technologies
 from rune.routes.visualize import _apply_architecture_domain_llm, _build_architecture_domain_prompt
@@ -29,6 +29,16 @@ def _products(*hints: str) -> set[str]:
 )
 def test_technologies_are_matched_by_whole_package_name(hints, expected):
     assert _products(*hints) == expected
+
+
+def test_the_services_the_code_imports_are_found_by_name():
+    llm, cloner = "app/llm/providers.py", "app/cloner.py"
+    file_imports = {llm: [{"raw": "groq"}, {"raw": "google.genai"}], cloner: [{"raw": "subprocess"}]}
+
+    assert external_services(file_imports) == {
+        "Google — Gemini": [llm],
+        "Groq — Inference API": [llm],
+    }
 
 
 CHECKOUT, CART = "routes/checkout.py", "routes/cart.py"

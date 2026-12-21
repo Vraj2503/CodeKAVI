@@ -12,6 +12,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import re
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
@@ -52,6 +53,7 @@ from rune.schemas import AnalyzeRequest
 from rune.session import assert_repo_owner, ensure_repo_loaded, save_analysis
 from rune.settings import settings
 from rune.symbol_graph import build_symbol_graph
+from rune.tour.calls import build_calls
 from rune.traverser import traverse_repo
 from rune.utils import BoundedContentCache
 from rune.utils import run_sync as _run_sync
@@ -202,6 +204,7 @@ async def _run_pipeline(
     # they must be collected here because content_cache is cleared before graphing.
     symbols_by_file: dict[str, list[dict]] = {}
     purposes: dict[str, dict] = {}
+    file_lines: dict[str, int] = {}
     try:
         with analysis_stage_timer("classifying"):
             file_profiles = await _run_sync(
@@ -212,6 +215,7 @@ async def _run_pipeline(
                 content_cache=content_cache,
                 symbols_out=symbols_by_file,
                 facts_out=purposes,
+                lines_out=file_lines,
             )
             role_summary = summarize_roles(file_profiles)
         duration = (time.perf_counter() - start_time) * 1000
@@ -306,6 +310,21 @@ async def _run_pipeline(
         dep_data_dict = dep_data.model_dump()
         file_profiles_dicts = [p.model_dump() for p in file_profiles]
         repo_files_dicts = [f.model_dump() for f in repo_data.files]
+
+    if file_profiles:
+        try:
+            calls = await _run_sync(
+                build_calls,
+                symbols_by_file,
+                dep_data.adjacency,
+                file_lines,
+                sha=clone_info.get("commit_sha"),
+                tests={p.path for p in file_profiles if p.role == "test"},
+                important={node["id"] for node in symbol_graph.get("nodes", [])},
+            )
+            await _run_sync(cache.tour.put, repo_id, "calls", calls)
+        except Exception as e:
+            logger.warning("Saving call traces for %s failed: %s", repo_id, e)
 
     # B-3: unified mermaid shape — both routes now return {file_level, module_level}
     # instead of /analyze's bare string vs /analyze/stream's dict.
@@ -466,6 +485,45 @@ async def _run_concurrently(*jobs: Callable[[], Awaitable[None]]) -> None:
     for result in results:
         if isinstance(result, BaseException) and not isinstance(result, asyncio.CancelledError):
             logger.warning(f"Background job failed: {result!r}")
+
+
+#: An analysis id as cloner.clone_repo makes them; a sessions row is the user's to write, so its id is checked
+#: before it names a file.
+_ANALYSIS_ID = re.compile(r"[0-9a-f]{12}")
+
+
+def _earlier_fingerprints(cache: AnalysisCache, user_id: str, owner: str, repo_name: str, repo_id: str) -> dict:
+    """Fingerprints of the user's latest earlier analysis of this repository, or {} when there's none.
+
+    Each analysis gets a new id and its fingerprints are kept per id, so the Tour's "what changed"
+    finds the one before it through the user's history (sessions). The fingerprints live on this
+    server's disk: after a redeploy they're gone, and the Tour says it's a first analysis.
+    """
+    from rune.fingerprint import load_fingerprints
+
+    try:
+        sb = cache.supabase_client()
+        if sb is None:
+            return {}
+        rows = (
+            sb.table("sessions")
+            .select("repo_id")
+            .eq("user_id", user_id)
+            .eq("owner", owner)
+            .eq("repo_name", repo_name)
+            .neq("repo_id", repo_id)
+            .order("updated_at", desc=True)
+            .limit(5)
+            .execute()
+        )
+    except Exception as e:
+        logger.warning(f"Looking up the earlier analysis of {owner}/{repo_name} failed: {e}")
+        return {}
+    for row in getattr(rows, "data", None) or []:
+        earlier_id = str((row or {}).get("repo_id") or "")
+        if _ANALYSIS_ID.fullmatch(earlier_id) and (found := load_fingerprints(earlier_id)):
+            return found
+    return {}
 
 
 def _index_fields(earlier: EarlierAnalysis | None, indexing_enabled: bool) -> dict:
@@ -643,10 +701,22 @@ async def analyze(
                 f.content = None
 
         # Fingerprint check for incremental analysis
-        from rune.fingerprint import compare_and_classify_repo
+        from rune.fingerprint import change_map, compare_and_classify_repo, load_fingerprints
 
-        fingerprints, deleted_paths, change_class = await _run_sync(
-            compare_and_classify_repo, repo_id, clone_info["clone_path"], repo_data.files, content_cache_dict
+        # What the incremental pipeline compares with: this analysis id's own fingerprints (a re-run).
+        previous = await _run_sync(load_fingerprints, repo_id)
+        # What the Tour's "what changed" compares with: those, else the user's latest earlier analysis
+        # of the same repository. None at all: no change map, and the Tour says it's the first analysis.
+        baseline = previous or await _run_sync(
+            _earlier_fingerprints, cache, user_id, clone_info["owner"], clone_info["repo_name"], repo_id
+        )
+        fingerprints, _deleted, change_class = await _run_sync(
+            compare_and_classify_repo,
+            repo_id,
+            clone_info["clone_path"],
+            repo_data.files,
+            content_cache_dict,
+            cached=previous,
         )
 
         if change_class == ChangeClassification.SKIP:
@@ -726,17 +796,14 @@ async def analyze(
             # T28: a later analysis of this commit reuses these facts only if
             # the same pipeline would produce them.
             "pipeline_version": PIPELINE_VERSION,
-            # H1: diff-tour input — what changed since the fingerprints this
-            # analysis was compared against. Absent on a repo's first-ever
-            # analysis, which get_repo_diff_tour treats as "no prior analysis"
-            # rather than "nothing changed" (an empty dict here would mean).
+            # H1: the Tour's changes input — what changed since the user's earlier analysis
+            # of this repository (see `baseline`). None when there's none to compare with,
+            # which the Tour shows as "no earlier analysis" rather than "nothing
+            # changed" (what an empty dict here would mean).
             # Deleted paths (in the old fingerprint cache, gone from
             # current_files) are marked "DELETED" — they have no graph node
             # to become a step, but assemble_diff_tour counts them for H4's banner.
-            "last_change_map": {
-                **{path: fp.change_type for path, fp in fingerprints.items()},
-                **{path: "DELETED" for path in deleted_paths},
-            },
+            "last_change_map": change_map(baseline, fingerprints) if baseline else None,
             **_index_fields(earlier, indexing_enabled),
         }
         # H-02: route through the task registry so shutdown can wait for this
@@ -948,10 +1015,22 @@ async def analyze_stream(
                     f.content = None
 
             # Fingerprint check for incremental analysis
-            from rune.fingerprint import compare_and_classify_repo
+            from rune.fingerprint import change_map, compare_and_classify_repo, load_fingerprints
 
-            fingerprints, deleted_paths, change_class = await _run_sync(
-                compare_and_classify_repo, repo_id, clone_info["clone_path"], repo_data.files, content_cache_dict
+            # What the incremental pipeline compares with: this analysis id's own fingerprints (a re-run).
+            previous = await _run_sync(load_fingerprints, repo_id)
+            # What the Tour's "what changed" compares with: those, else the user's latest earlier analysis
+            # of the same repository. None at all: no change map, and the Tour says it's the first analysis.
+            baseline = previous or await _run_sync(
+                _earlier_fingerprints, cache, user_id, clone_info["owner"], clone_info["repo_name"], repo_id
+            )
+            fingerprints, _deleted, change_class = await _run_sync(
+                compare_and_classify_repo,
+                repo_id,
+                clone_info["clone_path"],
+                repo_data.files,
+                content_cache_dict,
+                cached=previous,
             )
 
             if change_class == ChangeClassification.SKIP:
@@ -1023,12 +1102,9 @@ async def analyze_stream(
                 # T5, T28: see non-streaming /analyze.
                 "repo_signature": signature,
                 "pipeline_version": PIPELINE_VERSION,
-                # H1: see non-streaming /analyze — diff-tour input, including
+                # H1: see non-streaming /analyze — the Tour's changes input, including
                 # deleted paths for H4's banner (see comment there).
-                "last_change_map": {
-                    **{path: fp.change_type for path, fp in fingerprints.items()},
-                    **{path: "DELETED" for path in deleted_paths},
-                },
+                "last_change_map": change_map(baseline, fingerprints) if baseline else None,
                 # See non-streaming /analyze.
                 **_index_fields(earlier, indexing_enabled),
             }

@@ -212,6 +212,11 @@ _SOURCE_EXTENSIONS = {
 }
 
 
+def line_count(text: str) -> int:
+    """Lines as an editor numbers them: a final newline doesn't start another line."""
+    return text.count("\n") + (1 if text and not text.endswith("\n") else 0)
+
+
 def _full_source(file_info: FileEntry, abs_path: str) -> str | None:
     """
     Whole-file text for metrics that cannot work on a prefix.
@@ -398,6 +403,7 @@ def classify_files(
     content_cache: dict[str, str] | BoundedContentCache | None = None,
     symbols_out: dict[str, list[dict[str, Any]]] | None = None,
     facts_out: dict[str, dict[str, Any]] | None = None,
+    lines_out: dict[str, int] | None = None,
 ) -> list[FileProfile]:
     """
     Produce a rich profile for every file in the repo.
@@ -414,6 +420,10 @@ def classify_files(
         facts_out:   Optional dict, filled in place with `{rel_path: {"purpose", "purpose_source",
                      "routes"}}` for every parseable source file that has any (T33). Kept off
                      FileProfile for the same reason; the symbol store holds it.
+        lines_out:   Optional dict, filled in place with `{rel_path: line count}` for every
+                     source file whose text was read (`text.count("\\n") + 1`), parseable or
+                     not. `loc` counts non-blank lines only; the tour shows a file's real
+                     length. Other files are skipped.
 
     Returns:
         list of file profiles, each with:
@@ -496,9 +506,16 @@ def classify_files(
         # Only source files. Counting "lines of code" in a PNG or a lockfile is
         # noise, and parsing them costs a disk read for nothing.
         metrics: dict[str, Any] = {}
-        if ext.lower() in _SOURCE_EXTENSIONS:
+        lines: int | None = None
+        if ext.lower() not in _SOURCE_EXTENSIONS:
+            # The tour still shows a stylesheet's or a config file's length. Only when the
+            # traverser already holds the text: a disk read for a line count isn't worth it.
+            if file_info.content is not None:
+                lines = line_count(file_info.content)
+        else:
             source = _full_source(file_info, abs_path)
             if source is not None:
+                lines = line_count(source)
                 want_symbols = symbols_out is not None or facts_out is not None
                 metrics = file_complexity(source, rel_path, with_symbols=want_symbols)
                 # Only parseable languages yield symbols; skip the empty lists so
@@ -516,6 +533,8 @@ def classify_files(
                         entry["routes"] = routes
                     if entry:
                         facts_out[rel_path] = entry
+        if lines is not None and lines_out is not None:
+            lines_out[rel_path] = lines
 
         profiles.append(
             FileProfile(
@@ -539,6 +558,7 @@ def classify_files(
                 complexity=metrics.get("complexity"),
                 functions=metrics.get("functions"),
                 complexity_source=metrics.get("complexity_source"),
+                lines=lines,
             )
         )
 

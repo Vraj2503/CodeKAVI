@@ -20,7 +20,7 @@ import {
  */
 const SESSION_READ_TIMEOUT_MS = 5000;
 
-async function getAuthHeaders(): Promise<Record<string, string>> {
+export async function getAuthHeaders(): Promise<Record<string, string>> {
   try {
     const result = await Promise.race([
       supabase.auth.getSession(),
@@ -199,7 +199,6 @@ export interface ChatResponse {
 
 export type VizType =
   | "architecture"
-  | "dataflow"
   | "mindmap"
   | "neural_network"
   | "knowledge"
@@ -427,27 +426,6 @@ export interface RepoGraphPayload {
 /** `res.ok` is true for 202, so callers must branch on `status` before touching `data`. */
 export type RepoGraphResult =
   { status: "ok"; data: RepoGraphPayload } | { status: "re-analyzing" };
-
-// ── Tour Types (Phase 2, E5/E6) ──
-
-export type TourMode = "learn" | "recall" | "diff";
-
-export interface TourStep {
-  order: number;
-  node_ids: string[];
-  layer_id: string | null;
-  title: string;
-  facts: string[];
-  questions: string[];
-  change_type?: "STRUCTURAL" | "COSMETIC";
-}
-
-export interface TourResponse {
-  mode: TourMode | "question";
-  steps: TourStep[];
-  /** H4: only present on diff-tour responses — files removed since last analysis. */
-  deleted_count?: number;
-}
 
 // ── API Functions ──
 
@@ -940,77 +918,6 @@ export async function fetchRepoGraph(
   return { status: "ok", data: await res.json() };
 }
 
-/** Fetch a tour. "diff" (H3) hits its own endpoint; learn/recall (E5) share
- * one behind a ?mode= param. No 202 handling needed — the tour is only
- * requested once the graph itself has already loaded. */
-export async function fetchTour(
-  repoId: string,
-  mode: TourMode,
-  signal?: AbortSignal,
-): Promise<TourResponse> {
-  const authHeaders = await getAuthHeaders();
-  const url =
-    mode === "diff"
-      ? `${API_BASE}/graph/semantic/${repoId}/tour/diff`
-      : `${API_BASE}/graph/semantic/${repoId}/tour?mode=${mode}`;
-  const res = await fetch(url, { headers: authHeaders, signal });
-
-  if (!res.ok) {
-    const err = await res
-      .json()
-      .catch(() => ({ detail: "Failed to load tour" }));
-    throw new Error(err.detail || `Failed to load tour (${res.status})`);
-  }
-
-  return res.json();
-}
-
-/** G3: question-driven tour — the only tour endpoint that costs tokens
- * (embeds ``q``), so it's fetched on explicit submit, not on every keystroke. */
-export async function fetchQuestionTour(
-  repoId: string,
-  q: string,
-  signal?: AbortSignal,
-): Promise<TourResponse> {
-  const authHeaders = await getAuthHeaders();
-  const res = await fetch(
-    `${API_BASE}/graph/semantic/${repoId}/tour/question?q=${encodeURIComponent(q)}`,
-    { headers: authHeaders, signal },
-  );
-
-  if (!res.ok) {
-    const err = await res
-      .json()
-      .catch(() => ({ detail: "Failed to load tour" }));
-    const detail =
-      typeof err.detail === "string" ? err.detail : err.detail?.message;
-    throw new Error(detail || `Failed to load tour (${res.status})`);
-  }
-
-  return res.json();
-}
-
-/** A3: on-demand LLM narration for a single tour step's node. Falls back to
- * `narration: null` on any non-2xx too — callers already treat null as
- * "use static facts", so a network/provider hiccup degrades the same way
- * a deliberate empty result from the backend does. */
-export async function fetchTourNodeNarration(
-  repoId: string,
-  nodeId: string,
-  signal?: AbortSignal,
-): Promise<{ narration: string | null }> {
-  const authHeaders = await getAuthHeaders();
-  const res = await fetch(
-    `${API_BASE}/graph/semantic/${repoId}/tour/node/${encodeURIComponent(nodeId)}`,
-    { headers: authHeaders, signal },
-  );
-
-  if (!res.ok) {
-    return { narration: null };
-  }
-
-  return res.json();
-}
 export async function fetchArchitectureV2Graph(
   repoId: string,
   payload: Record<string, unknown>,

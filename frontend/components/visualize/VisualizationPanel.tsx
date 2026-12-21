@@ -4,7 +4,6 @@ import { useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import {
   Layers,
-  ArrowRightLeft,
   Brain,
   BrainCircuit,
   Network,
@@ -42,12 +41,6 @@ export const VIZ_CONFIG: VizConfigItem[] = [
     icon: Layers,
   },
   {
-    type: "dataflow",
-    label: "Data Flow Diagram",
-    description: "Trace data flow from entry points through the system layers.",
-    icon: ArrowRightLeft,
-  },
-  {
     type: "mindmap",
     label: "Mind Map",
     description:
@@ -69,17 +62,6 @@ export const VIZ_CONFIG: VizConfigItem[] = [
     icon: BrainCircuit,
   },
 ];
-
-/**
- * The one endpoint that spends tokens.
- *
- * `/visualize/dataflow` runs an LLM enrichment pass on a cache miss
- * (`backend/codekavi/routes/visualize.py:412-461`). Every other viz endpoint
- * is a parse — dependencies, complexity, architecture and nn are plain GETs,
- * and mindmap is a POST we always send with `use_llm: false`. So this is the
- * only chart that may not render itself uninvited.
- */
-const TOKEN_COST: ReadonlySet<VizType> = new Set<VizType>(["dataflow"]);
 
 export function VisualizationPanel({ repoId }: VisualizationPanelProps) {
   const searchParams = useSearchParams();
@@ -106,16 +88,14 @@ export function VisualizationPanel({ repoId }: VisualizationPanelProps) {
     VIZ_CONFIG.find((c) => c.type === activeViz) || VIZ_CONFIG[0];
   const activeState = getState(activeViz, files);
   const activeExplanationState = getExplanation(activeViz);
-  const costsTokens = TOKEN_COST.has(activeViz);
 
   // T13: render free charts on arrival. `generate` is a no-op on a cached
   // success and on an in-flight request, so switching tabs back and forth
   // costs nothing, and a failed one stays failed until the user retries
   // rather than looping the request forever.
   useEffect(() => {
-    if (costsTokens) return;
     generate(activeViz, false, files);
-  }, [activeViz, costsTokens, generate, files]);
+  }, [activeViz, generate, files]);
 
   return (
     <div className="flex h-full w-full bg-background">
@@ -128,8 +108,6 @@ export function VisualizationPanel({ repoId }: VisualizationPanelProps) {
           config={activeConfig}
           state={activeState}
           explanationState={activeExplanationState}
-          costsTokens={costsTokens}
-          onGenerate={() => generate(activeViz, false, files)}
           onRefresh={() => generate(activeViz, true, files)}
           filesToggle={
             files

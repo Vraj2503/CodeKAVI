@@ -305,91 +305,6 @@ Use Markdown formatting."""
 
 
 # ─────────────────────────────────────────────
-# Data flow prompt
-# ─────────────────────────────────────────────
-
-SYSTEM_DATAFLOW_ANALYST = "You are Rune, an expert software architect. Return ONLY valid JSON, no prose."
-
-
-def build_dataflow_prompt(
-    entry_points: list[str],
-    role_summary: dict[str, int],
-    adjacency_summary: list[str],
-    languages: list[str],
-    repo_type: str,
-    file_notes: list[str] | tuple[str, ...] = (),
-    external_services: list[str] | tuple[str, ...] = (),
-) -> str:
-    """
-    Build the user prompt for semantic data flow generation. Returns a plain
-    string (paired with SYSTEM_DATAFLOW_ANALYST) since the caller uses
-    provider.generate_with_usage(system_prompt, user_prompt), not the
-    Message-list style used by the explanation prompts above.
-
-    ``adjacency_summary`` is used as given: the caller chooses and caps the
-    import lines (``routes.visualize._dataflow_import_lines``), each one
-    ``a [what a does] -> b [what b does]``.
-    """
-    entry_str = ", ".join(f"`{e}`" for e in entry_points[:10]) or "None detected"
-    role_str = ", ".join(f"{role} ({count})" for role, count in role_summary.items())
-    adjacency_str = "\n".join(f"  - {line}" for line in adjacency_summary) or "  (none)"
-    lang_str = ", ".join(languages) or "Unknown"
-    # T37: what the files are for, and the services the code is seen calling.
-    notes_str = "\n".join(f"  - {note}" for note in file_notes) or "  (none known)"
-    services_str = "\n".join(f"  - {service}" for service in external_services) or "  (none detected)"
-
-    return f"""Analyze the data flow in this codebase and return a JSON object describing how data moves through the application.
-
-Context:
-- Entry points: {entry_str}
-- File roles (number of files): {role_str}
-- Imports between the most important files (`a -> b` means a imports b; the brackets say what each file does):
-{adjacency_str}
-- What the main files do:
-{notes_str}
-- External services the code calls (from its SDK imports):
-{services_str}
-- Detected languages: {lang_str}
-- Repo type hint: {repo_type}
-
-Return a JSON object with this exact structure:
-{{
-  "repo_type": "web_app" | "ml_pipeline" | "microservice" | "cli_tool" | "library",
-  "nodes": [
-    {{
-      "id": "unique_id",
-      "label": "Human-readable label (e.g., 'Authentication Middleware', 'User Database')",
-      "type": "process" | "data_store" | "io" | "transform",
-      "description": "1-2 sentence description of what this node does",
-      "source_files": ["list", "of", "actual", "file", "paths", "that", "map", "to", "this", "node"]
-    }}
-  ],
-  "edges": [
-    {{
-      "source": "node_id",
-      "target": "node_id",
-      "label": "What data flows here (e.g., 'JWT Token', 'SQL Query Results')",
-      "data_type": "http" | "db" | "file" | "event" | "internal"
-    }}
-  ]
-}}
-
-Rules:
-- Nodes should represent CONCEPTUAL stages in the data flow, not individual files
-- Group related files into single nodes (e.g., all route handlers -> "API Router")
-- External services are systems the code calls, not stages of its flow: give each listed service its own node of
-  type "io", named after the service, with an empty source_files list, linked only to the stage that calls it.
-  Do not merge them into one generic node such as "External LLM APIs", and do not add services that are not listed
-- Name stages after what the files above do, in the order data moves through them
-- Every node must have at least one edge
-- Edges flow left-to-right: input sources -> processing -> output/storage
-- For ML pipelines: Data Loading -> Preprocessing -> Feature Engineering -> Model Training -> Evaluation -> Inference
-- For web apps: Client Request -> Routing -> Authentication -> Business Logic -> Data Access -> Response
-- Maximum 15 nodes, 25 edges
-- source_files must be file paths exactly as they appear in the entry points and imports above"""
-
-
-# ─────────────────────────────────────────────
 # Knowledge graph prompt (per-symbol descriptions)
 # ─────────────────────────────────────────────
 
@@ -403,8 +318,9 @@ SYSTEM_KNOWLEDGE_ANALYST = (
 def build_knowledge_prompt(digest_chunk: dict) -> str:
     """
     Build the user prompt for one evidence chunk from `concept_graph.build_evidence_digest`.
-    Plain string, paired with SYSTEM_KNOWLEDGE_ANALYST — same calling style as
-    build_dataflow_prompt above.
+    Plain string, paired with SYSTEM_KNOWLEDGE_ANALYST, since the caller uses
+    provider.generate_with_usage(system_prompt, user_prompt), not the
+    Message-list style used by the explanation prompts above.
     """
     symbol_lines = "\n".join(f"  - {line}" for line in digest_chunk.get("symbols", [])) or "  (none)"
 

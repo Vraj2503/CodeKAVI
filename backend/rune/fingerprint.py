@@ -491,12 +491,40 @@ def save_fingerprints(repo_id: str, repo_root: str, fingerprints: dict[str, File
         pass
 
 
+def change_map(previous: dict[str, FileFingerprint], current: dict[str, FileFingerprint]) -> dict[str, str]:
+    """What changed between two analyses' fingerprints: path -> NONE, COSMETIC, STRUCTURAL, ADDED or DELETED.
+
+    The same rules as compare_and_classify_repo: identical bytes are NONE; a new body with the same
+    imports, exports and structure is COSMETIC, as is any edit to a file neither side could parse;
+    the rest is STRUCTURAL. A file that's new since ``previous`` is ADDED (the pipeline itself
+    treats it as STRUCTURAL; the tour's Changes list names it as new).
+    """
+    out: dict[str, str] = {}
+    for path, fp in current.items():
+        prev = previous.get(path)
+        if prev is None:
+            out[path] = "ADDED"
+        elif prev.content_hash == fp.content_hash:
+            out[path] = "NONE"
+        else:
+            unparsed = fp.parse_error and (prev.parse_error or not (prev.imports_hash or prev.structure_hash))
+            same_shape = bool(prev.imports_hash and prev.structure_hash) and (
+                (prev.imports_hash, prev.exports_hash, prev.structure_hash)
+                == (fp.imports_hash, fp.exports_hash, fp.structure_hash)
+            )
+            out[path] = "COSMETIC" if unparsed or same_shape else "STRUCTURAL"
+    out.update({path: "DELETED" for path in previous.keys() - current.keys()})
+    return out
+
+
 def compare_and_classify_repo(
     repo_id: str,
     repo_root: str,
     current_files: list[FileEntry],
     content_cache: dict[str, str] | None = None,
     executor_type: str | None = None,
+    *,
+    cached: dict[str, FileFingerprint] | None = None,
 ) -> tuple[dict[str, FileFingerprint], set[str], ChangeClassification]:
     """
     Compute fingerprints for current_files, compare with cached, and classify.
@@ -513,8 +541,11 @@ def compare_and_classify_repo(
       - set of paths that were fingerprinted before but aren't in
         current_files anymore (deleted since the last analysis)
       - ChangeClassification indicating the extent of the update required
+
+    ``cached``: the fingerprints to compare with, when the caller loaded them already.
     """
-    cached = load_fingerprints(repo_id)
+    if cached is None:
+        cached = load_fingerprints(repo_id)
     updated: dict[str, FileFingerprint] = {}
     structural_count = 0
     total_files = len(current_files)

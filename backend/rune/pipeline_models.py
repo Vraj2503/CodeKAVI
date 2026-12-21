@@ -62,6 +62,9 @@ class FileProfile(BaseModel):
     complexity: int | None = None
     functions: int | None = None
     complexity_source: str | None = None
+    # Lines as an editor numbers them (blank and comment lines too), so a citation's
+    # line number fits inside it; `loc` counts code only. None: the text wasn't read.
+    lines: int | None = None
     model_config = {"extra": "allow"}
 
 

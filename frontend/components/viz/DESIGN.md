@@ -281,8 +281,8 @@ as a native tooltip that fights the real one.
   never answers must not spin forever.
 - **Distinguish a cancel from a timeout.** Both arrive as `signal.reason`;
   collapsing them means a timed-out request renders nothing at all.
-- **Free charts render on arrival.** Only `/visualize/dataflow` spends tokens,
-  and only it keeps a "Generate" card — which says *why* it asks.
+- **Free charts render on arrival.** A chart that spends tokens keeps a
+  "Generate" card instead — which says *why* it asks.
 
 ---
 

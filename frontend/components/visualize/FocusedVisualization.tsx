@@ -31,13 +31,6 @@ const ArchitectureGraph = dynamic(
     ),
   { ssr: false, loading: () => <VizSkeleton /> },
 );
-const DataFlowGraph = dynamic(
-  () =>
-    import("@/components/report/viz/DataFlowGraph").then(
-      (m) => m.DataFlowGraph,
-    ),
-  { ssr: false, loading: () => <VizSkeleton /> },
-);
 const RadialMindmap = dynamic(
   () =>
     import("@/components/report/viz/RadialMindmap").then(
@@ -110,25 +103,15 @@ function VizSkeleton() {
  *
  * This used to be a full stop: an icon, a heading, and a sentence explaining
  * that nothing could be drawn. It never named a cause the user could act on,
- * and never pointed at the view that would have worked. `VizContainer` already
- * had the better copy — the path-alias explanation is the single most common
- * reason edges fail to resolve — so it moves here.
+ * and never pointed at the view that would have worked.
  */
-function EmptyViz({
-  type,
-  label,
-  unresolvedEdges,
-}: {
-  type: VizType;
-  label: string;
-  unresolvedEdges: boolean;
-}) {
+function EmptyViz({ type, label }: { type: VizType; label: string }) {
   // Suggest a chart that does not depend on the thing that just came back
   // empty. Architecture is a safe fallback for most empty views.
   const suggestion: { type: VizType; label: string } =
-    type === "dataflow"
-      ? { type: "architecture", label: "Architecture Graph" }
-      : { type: "dataflow", label: "Data Flow Diagram" };
+    type === "architecture"
+      ? { type: "concentric_radar", label: "Complexity Radar" }
+      : { type: "architecture", label: "Architecture Graph" };
 
   // Neural Network is listed for every repository, so this view is the only
   // place an empty result can be explained. The generic line below would be a
@@ -139,15 +122,11 @@ function EmptyViz({
 
   const heading = isNN
     ? "No neural network found"
-    : unresolvedEdges
-      ? "Nothing connects, yet"
-      : `No ${label.toLowerCase()} to draw`;
+    : `No ${label.toLowerCase()} to draw`;
 
   const body = isNN
     ? "Nothing in this repository declares a model architecture we can read. This view understands PyTorch (nn.Module, nn.Sequential), Keras, TensorFlow and Hugging Face transformers — scikit-learn and gradient-boosting pipelines aren't drawn yet."
-    : unresolvedEdges
-      ? "We found the files but couldn't resolve a single import between them. That usually means the project uses path aliases (@/, ~/) we don't map yet, or imports only external packages."
-      : `This repository doesn't have enough structure for a ${label.toLowerCase()}. Small projects and single-file scripts often land here.`;
+    : `This repository doesn't have enough structure for a ${label.toLowerCase()}. Small projects and single-file scripts often land here.`;
 
   return (
     <div className="w-full h-full flex flex-col items-center justify-center p-10 text-center">
@@ -184,12 +163,6 @@ interface FocusedVisualizationProps {
   config: { label: string; description: string; icon: any };
   state: VizState;
   explanationState: ExplainState;
-  /**
-   * True for the one chart whose endpoint calls a language model. It keeps the
-   * idle card; everything else renders on arrival (T13).
-   */
-  costsTokens: boolean;
-  onGenerate: () => void;
   onRefresh: () => void;
   onExplain: () => void;
   isExplanationOpen: boolean;
@@ -206,8 +179,6 @@ export function FocusedVisualization({
   config,
   state,
   explanationState,
-  costsTokens,
-  onGenerate,
   onRefresh,
   onExplain,
   isExplanationOpen,
@@ -310,6 +281,7 @@ export function FocusedVisualization({
 
         <div className={`wb-viz-content ${type === "concentric_radar" ? "" : "wb-surface"}`}>
           <AnimatePresence mode="wait">
+<<<<<<< HEAD
             {/*
               T13: five of the six charts cost nothing but a parse, and they
               now render on arrival — the click that used to gate them bought
@@ -347,10 +319,12 @@ export function FocusedVisualization({
               </motion.div>
             )}
 
+=======
+>>>>>>> de2413d44c88c2babfb85e20c381c93bb4af7611
             {/* Auto-rendering types skip idle entirely — showing a card for the
                 ~200ms before generate() lands would be a flash of a control the
                 user never needs to touch. */}
-            {state.status === "idle" && !costsTokens && (
+            {state.status === "idle" && (
               <motion.div
                 key="pending"
                 initial={{ opacity: 0 }}
@@ -405,11 +379,7 @@ export function FocusedVisualization({
                 ref={vizContainerRef}
               >
                 {isEmptyVisualization(type, state.data.data) ? (
-                  <EmptyViz
-                    type={type}
-                    label={config.label}
-                    unresolvedEdges={hasUnresolvedEdges(type, state.data.data)}
-                  />
+                  <EmptyViz type={type} label={config.label} />
                 ) : (
                   renderVisualization(type, state.data.data, repoId)
                 )}
@@ -542,10 +512,6 @@ function renderVisualization(type: VizType, data: any, repoId: string) {
       return (
         <ArchitectureGraph data={data} />
       );
-    case "dataflow":
-      return (
-        <DataFlowGraph nodes={data.nodes || []} edges={data.edges || []} />
-      );
     case "mindmap": {
       // Pass the root node and expose a provenance badge when the backend
       // fell back to the static layout (e.g. quota exceeded, LLM error).
@@ -582,22 +548,9 @@ function renderVisualization(type: VizType, data: any, repoId: string) {
   }
 }
 
-function hasUnresolvedEdges(type: VizType, data: any) {
-  switch (type) {
-    case "dataflow":
-      return !!data?.nodes?.length && !data?.edges?.length;
-    default:
-      return false;
-  }
-}
-
 function isEmptyVisualization(type: VizType, data: any) {
   if (!data) return true;
   switch (type) {
-    case "dataflow":
-      return (
-        !data.nodes || data.nodes.length === 0 || hasUnresolvedEdges(type, data)
-      );
     case "concentric_radar":
       return !data.modules || data.modules.length === 0;
     case "mindmap":

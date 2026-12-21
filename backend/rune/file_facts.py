@@ -61,7 +61,7 @@ def _top_level(symbols: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 def file_routes(symbols: list[dict[str, Any]]) -> list[str]:
     """The HTTP routes a file's handlers serve, from their decorators ("POST /chat/{repo_id}")."""
-    return list(dict.fromkeys(r for s in symbols if (r := http_route(s.get("decorators")))))
+    return list(dict.fromkeys(r for s in symbols if (r := http_route(s.get("decorators"), s.get("route_prefix")))))
 
 
 def derived_purpose(path: str, symbols: list[dict[str, Any]]) -> str | None:

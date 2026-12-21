@@ -77,6 +77,16 @@ def top_symbols(facts: dict[str, Any] | None, limit: int) -> list[dict[str, Any]
     return sorted(symbols, key=lambda s: (-(s.get("complexity") or 0), s.get("line") or 0))[:limit]
 
 
+def lead_symbol(facts: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Where to open a file: its busiest function or method, else its first symbol (a file of
+    classes only, such as models), else None."""
+    top = top_symbols(facts, 1)
+    if top:
+        return top[0]
+    symbols = [s for s in (facts or {}).get("symbols") or [] if s.get("line")]
+    return min(symbols, key=lambda s: s.get("line") or 0) if symbols else None
+
+
 def _is_missing_table(error: Exception) -> bool:
     text = str(error)
     return "PGRST205" in text or "42P01" in text or (FACTS_TABLE in text and "does not exist" in text)

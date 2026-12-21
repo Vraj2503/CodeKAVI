@@ -24,6 +24,7 @@ const VIEW_TITLES: Record<string, string> = {
   report: "Report",
   visualize: "Visualize",
   graph: "Graph",
+  tour: "Tour",
 };
 
 export function TopBar({

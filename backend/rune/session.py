@@ -13,7 +13,7 @@ from fastapi import HTTPException
 
 from rune.cache import AnalysisCache
 from rune.config import CLONE_BASE_DIR
-from rune.fact_store import shape_file_facts
+from rune.fact_store import facts_repo_id, shape_file_facts
 from rune.settings import settings
 from rune.utils import BoundedContentCache
 
@@ -142,6 +142,8 @@ def ensure_repo_loaded(repo_id: str, cache: AnalysisCache, user_id: str) -> tupl
             from rune.classifier import classify_files, summarize_roles
             from rune.file_selector import SmartFileSelector
             from rune.graph import build_module_graph, export_graph_json
+            from rune.tour.calls import build_calls
+            from rune.tour.model import parse_signature
             from rune.traverser import traverse_repo
 
             repo_data = traverse_repo(clone_path)
@@ -158,6 +160,7 @@ def ensure_repo_loaded(repo_id: str, cache: AnalysisCache, user_id: str) -> tupl
 
             symbols_by_file: dict = {}
             purposes: dict = {}
+            file_lines: dict[str, int] = {}
             try:
                 dep_data = analyze_dependencies(clone_path, repo_data.files, content_cache)
                 file_profiles = classify_files(
@@ -167,6 +170,7 @@ def ensure_repo_loaded(repo_id: str, cache: AnalysisCache, user_id: str) -> tupl
                     content_cache=content_cache,
                     symbols_out=symbols_by_file,
                     facts_out=purposes,
+                    lines_out=file_lines,
                 )
             finally:
                 content_cache.clear()
@@ -205,13 +209,26 @@ def ensure_repo_loaded(repo_id: str, cache: AnalysisCache, user_id: str) -> tupl
                 **kept,
             }
 
-            cache.set(repo_id, result)
-            cache.set_session_path(repo_id, clone_path)
-            # T16: the views' per-file facts, as a fresh analysis saves them.
+            # Publish the rebuilt artifacts before the record becomes visible.
+            origin = facts_repo_id(result, repo_id)
             try:
                 cache.facts.put(repo_id, shape_file_facts(symbols_by_file, purposes))
             except Exception as e:
                 logger.warning(f"Saving file facts for {repo_id} failed: {e}")
+            try:
+                if file_profiles and (origin == repo_id or cache.tour.get(origin, "calls") is None):
+                    calls = build_calls(
+                        symbols_by_file,
+                        dep_data.adjacency,
+                        file_lines,
+                        sha=parse_signature(result)[2],
+                        tests={p.path for p in file_profiles if p.role == "test"},
+                    )
+                    cache.tour.put(origin, "calls", calls)
+            except Exception as e:
+                logger.warning("Saving call traces for %s failed: %s", repo_id, e)
+            cache.set(repo_id, result)
+            cache.set_session_path(repo_id, clone_path)
 
         except Exception as e:
             logger.error(f"Re-analysis failed for {repo_id}: {e}", exc_info=True)

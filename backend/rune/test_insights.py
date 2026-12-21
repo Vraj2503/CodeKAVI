@@ -143,11 +143,9 @@ async def test_each_view_keeps_its_own_answer(env):
 
 
 @pytest.mark.asyncio
-async def test_the_architecture_and_dataflow_prompts_carry_files_and_routes(env):
+async def test_the_architecture_prompt_carries_what_files_are_for(env):
     cache, provider, _ = env
     await _explain(cache, "architecture")
-    await _explain(cache, "dataflow")
 
-    architecture, dataflow = provider.prompts
+    (architecture,) = provider.prompts
     assert "app/main.py — Starts the API server." in architecture
-    assert f"- {MAIN} — Starts the API server. | serves GET /health | imports {CORE}, {CHAT}" in dataflow

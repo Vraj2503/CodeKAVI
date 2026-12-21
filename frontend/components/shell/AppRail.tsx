@@ -1,8 +1,22 @@
 "use client";
 
 import Link from "next/link";
+<<<<<<< HEAD
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { MessagesSquare, FileText, ChartScatter, Waypoints, Plus, LogOut, ChevronDown, ExternalLink, X } from "lucide-react";
+=======
+import { usePathname, useRouter } from "next/navigation";
+import {
+  MessagesSquare,
+  FileText,
+  ChartScatter,
+  Waypoints,
+  Footprints,
+  Plus,
+  LogOut,
+} from "lucide-react";
+import { cn } from "@/lib/utils";
+>>>>>>> de2413d44c88c2babfb85e20c381c93bb4af7611
 import { useAuth } from "@/lib/auth-context";
 import { useRepo } from "@/components/RepoProvider";
 import { BrandMark } from "@/components/dashboard/Brand";
@@ -25,7 +39,24 @@ export function AppRail({ repoId, open, onClose, onDetails, compact }: { repoId:
     { key: "chat", label: "Chat", icon: MessagesSquare },
     { key: "report", label: "Report", icon: FileText },
     { key: "visualize", label: "Visualize", icon: ChartScatter },
+<<<<<<< HEAD
   ];
+=======
+    { key: "graph", label: "Graph", icon: Waypoints },
+    { key: "tour", label: "Tour", icon: Footprints },
+  ] as const;
+
+  const activeIndex = Math.max(
+    0,
+    views.findIndex((v) => pathname.includes(`/${v.key}`)),
+  );
+
+  const handleSignOut = async () => {
+    await signOut();
+    router.replace("/login");
+  };
+
+>>>>>>> de2413d44c88c2babfb85e20c381c93bb4af7611
   return (
     <>
       {open && <button className="wb-nav-backdrop" aria-label="Close navigation" onClick={onClose} />}

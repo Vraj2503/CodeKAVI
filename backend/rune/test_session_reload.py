@@ -127,6 +127,8 @@ def test_an_outdated_record_keeps_its_owner_vectors_and_signature(clones):
     assert {p["path"] for p in saved["file_profiles"]} == {"app.py", "util.py"}  # facts recomputed
     assert "pipeline_version" not in saved  # a subset of the pipeline: T28 re-runs it
     assert saved["clone_path"] == path
+    calls = cache.tour.get(ORIGIN, "calls")
+    assert calls is not None and calls["sha"] == "abc123"
 
 
 def test_someone_else_cannot_reanalyze_an_outdated_record_into_theirs(clones):
