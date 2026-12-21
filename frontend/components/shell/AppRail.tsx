@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import { MessagesSquare, FileText, ChartScatter, Waypoints, Plus, LogOut, ChevronDown, ExternalLink, X } from "lucide-react";
+import { MessagesSquare, FileText, ChartScatter, Waypoints, Footprints, Plus, LogOut, ChevronDown, ExternalLink, X } from "lucide-react";
 import { useAuth } from "@/lib/auth-context";
 import { useRepo } from "@/components/RepoProvider";
 import { BrandMark } from "@/components/dashboard/Brand";
@@ -25,6 +25,7 @@ export function AppRail({ repoId, open, onClose, onDetails, compact }: { repoId:
     { key: "chat", label: "Chat", icon: MessagesSquare },
     { key: "report", label: "Report", icon: FileText },
     { key: "visualize", label: "Visualize", icon: ChartScatter },
+    { key: "tour", label: "Tour", icon: Footprints },
   ];
   return (
     <>

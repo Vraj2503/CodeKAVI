@@ -43,7 +43,8 @@ def remove_tree(path: str) -> None:
         os.chmod(target, stat.S_IWRITE)
         func(target)
 
-    if version_info >= (3, 12):
+    # The project targets 3.12 (onexc), but contributors still on 3.11 need the onerror path.
+    if version_info >= (3, 12):  # noqa: UP036
         shutil.rmtree(path, onexc=_clear_read_only_and_retry)
         return
 
