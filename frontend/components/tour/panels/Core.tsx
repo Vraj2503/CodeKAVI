@@ -31,6 +31,7 @@ import { base, fmt, ghUrl, plural, RichText } from "@/lib/tour/format";
 import { GROUP_NAMES } from "@/lib/tour/practice";
 import { cardStatus, dayLabel, dueCards, nextDue } from "@/lib/tour/recall";
 import type { DeckQuestion, Stop, TourModel } from "@/lib/tour/types";
+import { searchUnavailableCopy } from "@/lib/tour/view";
 import type { TourCtx } from "../context";
 import {
   AskBox,
@@ -1340,12 +1341,12 @@ export function StatePanel({ ctx }: { ctx: TourCtx }) {
       );
       break;
     }
-    case "nosearch":
+    case "nosearch": {
+      const copy = searchUnavailableCopy(ctx.searchReason);
       body = (
-        <StateBox icon={<Search aria-hidden="true" />} title="Code search isn't available for this analysis">
+        <StateBox icon={<Search aria-hidden="true" />} title={copy.title}>
           <p className="muted">
-            A question tour searches this analysis&apos;s code index, and that index isn&apos;t ready or can&apos;t be
-            searched right now. The Learn, Recall and Changes tours don&apos;t need it.
+            {copy.body} The Learn, Recall and Changes tours don&apos;t need it.
           </p>
           <div className="navrow">
             <button type="button" className="btn primary" onClick={() => ctx.startMode("learn")}>
@@ -1355,6 +1356,7 @@ export function StatePanel({ ctx }: { ctx: TourCtx }) {
         </StateBox>
       );
       break;
+    }
     case "asking":
       body = (
         <StateBox icon={<Search aria-hidden="true" />} title="Searching the code">

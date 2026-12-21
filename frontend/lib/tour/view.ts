@@ -216,6 +216,37 @@ export function parseHash(hash: string): HashTarget {
  * A review session is `#review` on every card, so a reload carries on reviewing; a map
  * prompt is `#predict/N` for as long as it is on screen.
  */
+/** The "nosearch" state's own words for each reason the server gives (its text stays in the logs). */
+export function searchUnavailableCopy(reason: string): { title: string; body: string } {
+  switch (reason) {
+    case "indexing":
+      return {
+        title: "Still indexing this repository's code",
+        body: "A question tour searches the code index, and it's still being built. Try again in a minute.",
+      };
+    case "failed":
+      return {
+        title: "Code search isn't available for this analysis",
+        body: "Indexing didn't finish when this repository was analysed, so its code can't be searched. Analyse it again to retry.",
+      };
+    case "empty":
+      return {
+        title: "There's no code to search",
+        body: "This repository has no source files to index.",
+      };
+    case "not_indexed":
+      return {
+        title: "Code search isn't available for this analysis",
+        body: "This analysis has no code index. Analyse the repository again to build one.",
+      };
+    default:
+      return {
+        title: "Code search isn't available right now",
+        body: "A question tour searches this analysis's code index, and it can't be searched right now. Try again soon.",
+      };
+  }
+}
+
 export function hashOf(v: View): string | null {
   const enc = encodeURIComponent;
   if (v.screen === "state") return null;

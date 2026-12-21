@@ -364,21 +364,35 @@ def build_question_tour(question: str, model: dict, hits: list[dict], facts: dic
 _SEARCHABLE = {COMPLETE, PARTIAL, PENDING, INTERRUPTED}
 
 
-def _search_unavailable(message: str) -> HTTPException:
-    return HTTPException(status_code=503, detail={"error": "search_unavailable", "message": message})
+def _search_unavailable(reason: str, message: str) -> HTTPException:
+    """A 503 the page words itself from ``reason``: indexing, failed, empty, not_indexed or unavailable.
+
+    ``message`` is for logs and API clients; the page never shows server text (frontend/lib/errors.ts).
+    """
+    return HTTPException(status_code=503, detail={"error": "search_unavailable", "reason": reason, "message": message})
 
 
-def _no_index_message(status: dict | None) -> str:
+def _no_index(status: dict | None) -> HTTPException:
+    """Why there's nothing to search, from the analysis's index status."""
     state = (status or {}).get("status")
     if state == PENDING:
-        return "This repository's code is still being indexed. Try again in a minute."
+        return _search_unavailable("indexing", "This repository's code is still being indexed. Try again in a minute.")
     if state == EMPTY:
-        return "This repository has no source files to index, so there's no code to search."
+        return _search_unavailable(
+            "empty", "This repository has no source files to index, so there's no code to search."
+        )
     if state in (FAILED, INTERRUPTED):
-        return "Indexing didn't finish for this analysis, so its code can't be searched. Re-analyze to retry."
+        return _search_unavailable(
+            "failed", "Indexing didn't finish for this analysis, so its code can't be searched. Re-analyze to retry."
+        )
     if state == NOT_CONFIGURED:
-        return "Code search wasn't set up when this repository was analyzed. Re-analyze it to index its code."
-    return "This analysis has no code index to search. Re-analyze the repository to build one."
+        return _search_unavailable(
+            "not_indexed",
+            "Code search wasn't set up when this repository was analyzed. Re-analyze it to index its code.",
+        )
+    return _search_unavailable(
+        "not_indexed", "This analysis has no code index to search. Re-analyze the repository to build one."
+    )
 
 
 @router.post("/tour/{repo_id}/ask", dependencies=[Depends(per_minute(5))])
@@ -394,12 +408,12 @@ async def ask_tour(
     if not get_token_tracker().check_quota(user_id):
         raise _quota_error(user_id)
     if not zilliz_client.uri or not zilliz_client.token:
-        raise _search_unavailable("Code search isn't configured on this server.")
+        raise _search_unavailable("unavailable", "Code search isn't configured on this server.")
     record, origin = await _context(repo_id, cache, user_id)
     status = await resolve_index_status(cache, record, repo_id)
     state = (status or {}).get("status")
     if status is not None and state not in _SEARCHABLE:  # nothing to search: skip the embedding call
-        raise _search_unavailable(_no_index_message(status))
+        raise _no_index(status)
     facts, calls, text = await _inputs(record, origin, cache)
     model = await run_sync(_model, record, repo_id, origin, facts, calls, text)
     try:
@@ -412,9 +426,9 @@ async def ask_tour(
         )
     except EmbeddingProviderUnavailable as e:
         logger.warning("tour ask: search unavailable for %s: %s", repo_id, e)
-        raise _search_unavailable("Code search is unavailable right now. Try again soon.") from e
+        raise _search_unavailable("unavailable", "Code search is unavailable right now. Try again soon.") from e
     if not hits and state not in (COMPLETE, PARTIAL):  # still indexing, or a record with no status
-        raise _search_unavailable(_no_index_message(status))
+        raise _no_index(status)
     return _json(build_question_tour(body.question, model, hits or [], facts), request)
 
 

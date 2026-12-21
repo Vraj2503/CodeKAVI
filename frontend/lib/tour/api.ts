@@ -21,14 +21,17 @@ export const REQUEST_TIMEOUT_MS = 45_000;
 /** When a slow request earns a "taking longer than usual" line. */
 export const SLOW_MS = 12_000;
 
-/** An ApiError that also carries the backend's machine-readable `error` code. */
+/** An ApiError that also carries the backend's machine-readable `error` code, and its `reason` when it sends one. */
 export class TourApiError extends ApiError {
   readonly code: string;
+  /** Why, for codes that have several causes: search_unavailable sends indexing, failed, empty, not_indexed or unavailable. */
+  readonly reason: string;
 
-  constructor(status: number, detail: string, code: string) {
+  constructor(status: number, detail: string, code: string, reason = "") {
     super(status, detail);
     this.name = "TourApiError";
     this.code = code;
+    this.reason = reason;
   }
 }
 
@@ -69,14 +72,16 @@ async function request<T>(
     const detail = body.detail;
     let code = "";
     let text = "";
+    let reason = "";
     if (detail && typeof detail === "object") {
-      const d = detail as { error?: unknown; message?: unknown };
+      const d = detail as { error?: unknown; message?: unknown; reason?: unknown };
       code = typeof d.error === "string" ? d.error : "";
       text = typeof d.message === "string" ? d.message : "";
+      reason = typeof d.reason === "string" ? d.reason : "";
     } else if (typeof detail === "string") {
       text = detail;
     }
-    throw new TourApiError(res.status, text, code);
+    throw new TourApiError(res.status, text, code, reason);
   }
   return (await res.json()) as T;
 }

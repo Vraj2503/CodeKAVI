@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { GradeQuestion } from "./practice";
-import { hashOf, initialView, parseHash, type MapPromptState, type View } from "./view";
+import { hashOf, initialView, parseHash, searchUnavailableCopy, type MapPromptState, type View } from "./view";
 
 const view = (patch: Partial<View>): View => ({ ...initialView, ...patch });
 
@@ -115,5 +115,19 @@ describe("hashOf", () => {
     expect(hashOf(view({ screen: "street", route: null }))).toBe("follow");
     expect(hashOf(view({ screen: "stage", stage: null }))).toBe("home");
     expect(hashOf(view({ screen: "predict", prompt: null }))).toBe("learn");
+  });
+});
+
+describe("searchUnavailableCopy", () => {
+  it("says to wait while indexing and to analyse again after a failure", () => {
+    expect(searchUnavailableCopy("indexing").body).toMatch(/Try again in a minute/);
+    expect(searchUnavailableCopy("failed").body).toMatch(/Analyse it again/);
+    expect(searchUnavailableCopy("not_indexed").body).toMatch(/Analyse the repository again/);
+    expect(searchUnavailableCopy("empty").title).toBe("There's no code to search");
+  });
+
+  it("falls back to a general line for a missing or unknown reason", () => {
+    expect(searchUnavailableCopy("")).toEqual(searchUnavailableCopy("unavailable"));
+    expect(searchUnavailableCopy("something-new").title).toBe("Code search isn't available right now");
   });
 });

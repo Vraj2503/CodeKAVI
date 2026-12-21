@@ -39,6 +39,8 @@ export interface TourCtx {
   picks: Pick[];
   question: QuestionTour | null;
   asking: boolean;
+  /** Why the last question couldn't search (the server's `reason`), for the "nosearch" state. */
+  searchReason: string;
   textStatus: TourModel["text"]["status"];
   /** The prose is still pending after the page stopped polling for it. */
   textStalled: boolean;

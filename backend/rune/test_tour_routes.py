@@ -14,6 +14,7 @@ from fastapi.testclient import TestClient
 from rune import limiter, vectorstore
 from rune.auth import verify_supabase_token
 from rune.cache import PIPELINE_VERSION, AnalysisCache
+from rune.embedding import EmbeddingProviderUnavailable
 from rune.index_status import make_status
 from rune.routes import tour as tour_routes
 from rune.routes.dependencies import get_cache
@@ -144,6 +145,7 @@ def test_ask_without_a_usable_index_is_search_unavailable_and_embeds_nothing(cli
 
     assert response.status_code == 503
     assert response.json()["detail"]["error"] == "search_unavailable"
+    assert response.json()["detail"]["reason"] == "failed"
     assert zilliz.searches == 0
 
 
@@ -154,7 +156,36 @@ def test_ask_while_indexing_with_nothing_found_yet_is_search_unavailable(client,
     response = client.post(f"/api/tour/{REPO}/ask", json={"question": "Where are items listed?"})
 
     assert response.status_code == 503
-    assert "still being indexed" in response.json()["detail"]["message"]
+    assert response.json()["detail"]["reason"] == "indexing"
+
+
+@pytest.mark.parametrize(
+    ("state", "reason"),
+    [("empty", "empty"), ("not_configured", "not_indexed"), ("interrupted", "failed"), (None, "not_indexed")],
+)
+def test_ask_says_why_there_is_nothing_to_search(client, cache, monkeypatch, state, reason):
+    _seed(cache, **({"index_status": make_status(state)} if state else {}))
+    _zilliz(monkeypatch, [])
+
+    response = client.post(f"/api/tour/{REPO}/ask", json={"question": "Where are items listed?"})
+
+    assert response.status_code == 503
+    assert response.json()["detail"]["reason"] == reason
+
+
+def test_ask_while_the_embedding_provider_is_down_is_search_unavailable(client, cache, monkeypatch):
+    _seed(cache, index_status=make_status("complete"))
+    zilliz = _zilliz(monkeypatch, [])
+
+    async def down(*_args, **_kwargs):
+        raise EmbeddingProviderUnavailable("local", "local_embedding_server_unavailable")
+
+    monkeypatch.setattr(zilliz, "search", down)
+
+    response = client.post(f"/api/tour/{REPO}/ask", json={"question": "Where are items listed?"})
+
+    assert response.status_code == 503
+    assert response.json()["detail"]["reason"] == "unavailable"
 
 
 def test_ask_on_a_complete_index_with_no_match_is_an_empty_tour(client, cache, monkeypatch):

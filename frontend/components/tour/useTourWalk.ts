@@ -37,6 +37,7 @@ export function useTourWalk(repoId: string, model: TourModel, phone: boolean, te
   const [view, setView] = useState(initialView);
   const [question, setQuestion] = useState<QuestionTour | null>(null);
   const [asking, setAsking] = useState(false);
+  const [searchReason, setSearchReason] = useState("");
   const [menu, setMenu] = useState<HTMLElement | null>(null);
   const [reviewLoading, setReviewLoading] = useState(false);
   /** A check failed in a way that stops every check for now: the deck's manual tick comes back. */
@@ -494,7 +495,10 @@ export function useTourWalk(repoId: string, model: TourModel, phone: boolean, te
     } catch (err) {
       if (controller.signal.aborted) return;
       if (err instanceof TourApiError && err.code === "quota_exceeded") go("state", { state: "quota" });
-      else if (err instanceof TourApiError && err.code === "search_unavailable") go("state", { state: "nosearch" });
+      else if (err instanceof TourApiError && err.code === "search_unavailable") {
+        setSearchReason(err.reason);
+        go("state", { state: "nosearch" });
+      }
       else {
         go("home");
         const failure = describeFailure(err);
@@ -574,7 +578,7 @@ export function useTourWalk(repoId: string, model: TourModel, phone: boolean, te
   }, []);
 
   const ctx: TourCtx = {
-    repoId, model, view, progress, recall, calls, callsStatus, picks, question, asking, textStatus: model.text.status,
+    repoId, model, view, progress, recall, calls, callsStatus, picks, question, asking, searchReason, textStatus: model.text.status,
     textStalled: text.stalled, phone, menuOpen: menu !== null, refresh, refreshRanked, graderOffline,
     stageName, go, patch, next, prev, startMode, finish,
     restart: () => {
