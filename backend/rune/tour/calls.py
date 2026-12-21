@@ -46,13 +46,15 @@ The result, indexes into `files` and `syms`:
 
 from __future__ import annotations
 
+import builtins
 import json
+from collections import Counter
 from collections.abc import Collection, Iterable, Mapping
 from typing import Any, NamedTuple
 
 from rune.classifier import _TEST_PATTERNS, _matches_patterns
 from rune.complexity import PLUMBING, SITE_BARE, SITE_REF
-from rune.symbol_graph import _language_family, http_route
+from rune.symbol_graph import _language_family, http_route, module_level_functions
 
 CALLS_VERSION = 1
 
@@ -165,6 +167,73 @@ COMMON_METHODS: frozenset[str] = frozenset(
 )
 
 
+#: Functions a bare call in that language family reaches without an import. An unresolved
+#: bare call to one is the language's, not a gap, whatever the repo names its own symbols.
+_BUILTINS: dict[str, frozenset[str]] = {
+    "python": frozenset(name for name in dir(builtins) if not name.startswith("_")),
+    "js": frozenset(
+        [
+            "parseInt",
+            "parseFloat",
+            "isNaN",
+            "isFinite",
+            "setTimeout",
+            "setInterval",
+            "clearTimeout",
+            "clearInterval",
+            "requestAnimationFrame",
+            "cancelAnimationFrame",
+            "queueMicrotask",
+            "structuredClone",
+            "fetch",
+            "require",
+            "encodeURIComponent",
+            "decodeURIComponent",
+            "encodeURI",
+            "decodeURI",
+            "atob",
+            "btoa",
+            "alert",
+            "confirm",
+            "prompt",
+            "Number",
+            "String",
+            "Boolean",
+            "Array",
+            "Object",
+            "Promise",
+            "Symbol",
+            "BigInt",
+            "Date",
+            "RegExp",
+            "Error",
+            "TypeError",
+            "RangeError",
+            "SyntaxError",
+            "Map",
+            "Set",
+            "WeakMap",
+            "WeakSet",
+            "WeakRef",
+            "URL",
+            "URLSearchParams",
+            "Headers",
+            "Request",
+            "Response",
+            "FormData",
+            "Blob",
+            "File",
+            "AbortController",
+            "TextEncoder",
+            "TextDecoder",
+            "Intl",
+            "Proxy",
+            "Reflect",
+        ]
+    ),
+}
+
+
 class _Symbol(NamedTuple):
     file: str
     kind: str
@@ -185,10 +254,13 @@ class _Resolver:
         self.by_name: dict[str, list[str]] = {}
         self.family: dict[str, str | None] = {}
         self.adjacency = adjacency
+        #: Per Python file, names a receiver call there can't mean (symbol_graph's rule).
+        self.module_functions: dict[str, frozenset[str]] = {}
         for path in sorted(symbols_by_file):
             # Symbols only come from files a grammar parsed, whose extension names
             # their language exactly as the profile would.
             self.family[path] = _language_family(path, {})
+            self.module_functions[path] = module_level_functions(path, symbols_by_file[path])
             for symbol in symbols_by_file[path]:
                 name = symbol.get("name")
                 if not name:
@@ -220,7 +292,7 @@ class _Resolver:
 
     def resolve(self, name: str, from_path: str, bare: bool) -> str | None:
         same_file = self.by_file_name.get((from_path, name))
-        if same_file is not None:
+        if same_file is not None and (bare or name not in self.module_functions.get(from_path, ())):
             return same_file
         for imported in self.adjacency.get(from_path, ()):
             hit = self.by_file_name.get((imported, name))
@@ -262,7 +334,8 @@ class _Resolver:
         if name not in self.by_name or name in PLUMBING:
             return False
         if bare:
-            return True
+            # `sorted(...)` is the language's, even when some repo method is named `sorted`.
+            return name not in _BUILTINS.get(self.family.get(path) or "", frozenset())
         if name in COMMON_METHODS:
             return False
         near = self._near.get(path)
@@ -624,13 +697,7 @@ def build_calls(
 
     resolver = _Resolver(symbols_by_file, adjacency)
     edges, gaps = _trace_edges(symbols_by_file, resolver, test_paths)
-    handlers: dict[str, str] = {}
-    for sid, sym in resolver.nodes.items():
-        if sym.file in test_paths:
-            continue
-        route = http_route(sym.record.get("decorators"))
-        if route:
-            handlers[sid] = route
+    handlers = _route_keys(resolver, test_paths)
     route_order = sorted(handlers, key=lambda s: (handlers[s].split(" ", 1)[1], handlers[s]))
 
     used = {node for pair in edges for node in pair} | set(gaps) | set(handlers)
@@ -656,6 +723,30 @@ def build_calls(
             break
         scale *= 0.9 * MAX_BYTES / size
     return data
+
+
+def _route_keys(resolver: _Resolver, tests: frozenset[str]) -> dict[str, str]:
+    """Each route handler's key: `METHOD /path` with its router's own prefix, unique in the repo.
+
+    Handlers can still share a key (two apps in one repo, or routers mounted under a
+    prefix set in another file). Then each gets its file in brackets, `GET / (items.py)`,
+    or its whole path if the file names match too, so a link to a street opens that street.
+    """
+    keys: dict[str, str] = {}
+    for sid, sym in resolver.nodes.items():
+        if sym.file in tests:
+            continue
+        route = http_route(sym.record.get("decorators"), sym.record.get("route_prefix"))
+        if route:
+            keys[sid] = route
+    base = dict(keys)
+    for whole_path in (False, True):
+        count = Counter(keys.values())
+        for sid, key in keys.items():
+            if count[key] > 1:
+                path = resolver.nodes[sid].file
+                keys[sid] = f"{base[sid]} ({path if whole_path else path.rsplit('/', 1)[-1]})"
+    return keys
 
 
 def _assemble(

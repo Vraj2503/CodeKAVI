@@ -410,6 +410,8 @@ export interface StreetBlock {
   from: number | null;
   /** Stands: functions beyond the last floor that stand on this one. */
   more: number;
+  /** Stands: functions within the floors standing on this one but left out of the drawing (the caps). */
+  rest: number;
   /** Children past the depth cap (drawn as one "+N deeper" stub). */
   deep: number;
   /** Something stands on it (children or stubs): its name sits on its exposed step. */
@@ -433,8 +435,8 @@ export interface StreetBlock {
 
 export interface StreetStub {
   key: string;
-  /** gap: calls not followed · more: beyond the last floor · deep: past the depth cap */
-  stub: "gap" | "more" | "deep";
+  /** gap: calls not followed · more: beyond the last floor · deep: past the depth cap · rest: left out (stands caps) */
+  stub: "gap" | "more" | "deep" | "rest";
   count: number;
   sym: number;
   parent: StreetBlock;
@@ -533,6 +535,8 @@ export interface StandsModel {
   order: StreetBlock[];
   /** Functions beyond the last floor. */
   beyond: number;
+  /** Functions within the floors left out of the drawing to keep it drawable (counted on "+N more" stubs). */
+  capped: number;
   /** Symbols per floor, floor 1 up to the last drawn floor. */
   floorList: { d: number; syms: number[] }[];
   selected: string | null;

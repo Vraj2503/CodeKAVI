@@ -53,6 +53,13 @@ export const STUB = 1.1;
 export const MAXL = 8;
 /** Floors a stack draws above its slab. */
 export const STANDS_FLOORS = 4;
+/**
+ * A stack draws at most this many callers on one block, and this many blocks in all (nearest
+ * floors first); the rest are counted on "+N more" stubs. A function three thousand others stand
+ * on still draws in a moment. The panel lists every floor and endpoint.
+ */
+export const STANDS_MAX_KIDS = 24;
+export const STANDS_MAX_BLOCKS = 160;
 /** Playback: one step every… (the chrome runs the timer). */
 export const STREET_PLAY_MS = 1500;
 export const STREET_PLAY_MS_REDUCED = 2400;
@@ -187,6 +194,7 @@ function mkBlock(cm: CallsModel, raw: RawNode, lot: Lot, depth: number, parentEr
     gapNames,
     from: isIdx(raw.from, n) ? raw.from : null,
     more: 0,
+    rest: 0,
     deep: 0,
     caller: false,
     endpoint: null,
@@ -227,7 +235,7 @@ function visKids(cm: CallsModel, b: StreetBlock, t: Toggles): StreetBlock[] {
 function measure(cm: CallsModel, b: StreetBlock, layer: number, t: Toggles): number {
   b.visibleKids = layer >= MAXL ? [] : visKids(cm, b, t);
   b.deep = layer >= MAXL && b.kids.length ? b.kids.length : 0;
-  const stubs = (b.gaps > 0 ? 1 : 0) + (b.more > 0 ? 1 : 0) + (b.deep ? 1 : 0);
+  const stubs = (b.gaps > 0 ? 1 : 0) + (b.more > 0 ? 1 : 0) + (b.rest > 0 ? 1 : 0) + (b.deep ? 1 : 0);
   b.caller = b.visibleKids.length > 0 || stubs > 0;
   if (!b.caller) return (b.w = LEAF);
   let w = STEP;
@@ -251,6 +259,7 @@ function place(b: StreetBlock, x0: number, layer: number, out: StreetItem[]): vo
   };
   if (b.gaps > 0) stub("gap", b.gaps);
   if (b.more > 0) stub("more", b.more);
+  if (b.rest > 0) stub("rest", b.rest);
   if (b.deep) stub("deep", b.deep);
 }
 
@@ -404,8 +413,9 @@ export function standsData(cm: CallsModel, t: number): StandsData {
 }
 
 /**
- * The stack of everything that stands on symbol `sym`, up to `floors` floors. A function nothing
- * calls falls back to the ripple of its file, with a note saying why (spec §7, §15).
+ * The stack of everything that stands on symbol `sym`, up to `floors` floors, within the caps
+ * (`STANDS_MAX_KIDS`, `STANDS_MAX_BLOCKS`). A function nothing calls falls back to the ripple of
+ * its file, with a note saying why (spec §7, §15).
  */
 export function buildStandsModel(cm: CallsModel, sym: number, opts: StandsOptions = {}): StandsModel | RippleModel {
   const s = cm.syms[sym];
@@ -427,26 +437,33 @@ export function buildStandsModel(cm: CallsModel, sym: number, opts: StandsOption
     return b;
   };
   const root = node(sym, null);
+  // BFS order, so the nearest floors are drawn first when a cap is reached
   for (const x of sd.order) {
     if (x === sym) continue;
     const p = sd.parent.get(x);
     const parentNode = p ? nodes.get(p.p) : undefined;
-    if (!parentNode) continue;
-    if ((sd.dist.get(x) ?? 0) > floors) {
-      parentNode.more += 1;
-      continue;
-    }
+    if (!parentNode || (sd.dist.get(x) ?? 0) > floors) continue;
+    if (parentNode.kids.length >= STANDS_MAX_KIDS || nodes.size >= STANDS_MAX_BLOCKS) continue;
     parentNode.kids.push(node(x, parentNode));
   }
-  // "+N more" counts every function beyond the last floor under that block, not only its callers
-  const beyondUnder = new Map<number, number>();
+  // every function not drawn is counted once, on the nearest drawn block it stands on: "+N more"
+  // beyond the last floor, or "+N more" left out by the caps (its whole subtree with it)
+  const anchor = new Map<number, { b: StreetBlock; beyond: boolean }>();
   let beyond = 0;
+  let capped = 0;
   for (const x of sd.order) {
-    if ((sd.dist.get(x) ?? 0) <= floors) continue;
-    beyond++;
-    for (let p = sd.parent.get(x); p; p = sd.parent.get(p.p)) beyondUnder.set(p.p, (beyondUnder.get(p.p) ?? 0) + 1);
+    if (x === sym || nodes.has(x)) continue;
+    const far = (sd.dist.get(x) ?? 0) > floors;
+    if (far) beyond++;
+    else capped++;
+    const p = sd.parent.get(x);
+    const at = p ? nodes.get(p.p) : undefined;
+    const a = at ? { b: at, beyond: far } : p ? anchor.get(p.p) : undefined;
+    if (!a) continue;
+    anchor.set(x, a);
+    if (a.beyond) a.b.more += 1;
+    else a.b.rest += 1;
   }
-  for (const [x, b] of nodes) if (b.more) b.more = beyondUnder.get(x) ?? b.more;
   const blocks: StreetItem[] = [];
   measure(cm, root, 0, NO_TOGGLES);
   place(root, 0, 0, blocks);
@@ -466,6 +483,7 @@ export function buildStandsModel(cm: CallsModel, sym: number, opts: StandsOption
     blocks,
     order,
     beyond,
+    capped,
     floorList,
     selected,
     veil: !!opts.veil,
@@ -503,9 +521,11 @@ export function buildRippleModel(cm: CallsModel, path: string, note: RippleNote 
   const { CELL, TOWER, PER_PLATE, PLATE_GAP } = RIPPLE;
   let x = 0;
   for (const s of stages) {
+    // the file first, then by ring, then the longest: a plate that overflows never drops the file
+    const rank = (i: number) => ring.get(i) ?? Number.MAX_SAFE_INTEGER;
     const fs = cm.files
       .filter((f) => f.stage === s)
-      .sort((a, b) => (ring.has(a.i) ? 0 : 1) - (ring.has(b.i) ? 0 : 1) || b.n - a.n || a.i - b.i);
+      .sort((a, b) => rank(a.i) - rank(b.i) || b.n - a.n || a.i - b.i);
     const shown = fs.slice(0, PER_PLATE);
     const cols = Math.max(2, Math.ceil(Math.sqrt(shown.length)));
     const rows = Math.ceil(shown.length / cols);

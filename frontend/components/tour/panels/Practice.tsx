@@ -8,8 +8,11 @@
 
 import { AlertTriangle, Check, ChevronLeft, ChevronRight, HelpCircle, RefreshCw } from "lucide-react";
 import type { StreetModel } from "@/lib/tour/engine/types";
-import { fmt, ghUrl, RichText } from "@/lib/tour/format";
-import { cardStatus, dayLabel, mapAnswer, mapQuestion, nextDue, parseCard, scheduleLine } from "@/lib/tour/recall";
+import { fmt, ghUrl, plural, RichText } from "@/lib/tour/format";
+import { gradeRetryable, type GradeFailure } from "@/lib/tour/practice";
+import {
+  cardStatus, dayLabel, decideLine, mapAnswer, mapPrompts, mapQuestion, nextDue, parseCard, scheduleLine,
+} from "@/lib/tour/recall";
 import type { GradePoint } from "@/lib/tour/types";
 import type { MapPromptState, PickPromptState, StreetPromptState } from "@/lib/tour/view";
 import type { TourCtx } from "../context";
@@ -47,11 +50,11 @@ export function MapPromptPanel({ ctx, pr }: { ctx: TourCtx; pr: MapPromptState }
   const done = pr.answered;
   const inLearn = !pr.review;
   const sel = new Set(pr.sel);
-  const chapters = model.chapters.filter((c) => c.id !== "recap");
-  const nextChapter = model.chapters[pr.ch + 1];
+  const all = mapPrompts(model);
+  const nth = all.findIndex((x) => x.ch === pr.ch) + 1;
   const where = pr.review
     ? "From an earlier tour"
-    : `Predict · before ${nextChapter && nextChapter.id !== "recap" ? `“${nextChapter.title}”` : "the recap"}`;
+    : `Predict · map question ${nth || 1} of ${Math.max(all.length, nth, 1)} in this tour`;
   const returnStop = model.stops[pr.returnStep];
   const header = inLearn ? (
     <TourHeader ctx={ctx} />
@@ -64,17 +67,12 @@ export function MapPromptPanel({ ctx, pr }: { ctx: TourCtx; pr: MapPromptState }
     <div className="keys desk-only">
       {inLearn && (
         <span>
-          <kbd>←</kbd> back
+          <kbd>←</kbd> <kbd>Esc</kbd> back
         </span>
       )}
       <span>
         <kbd>→</kbd> {done ? "continue" : sel.size ? "check" : "skip"}
       </span>
-      {inLearn && (
-        <span>
-          <kbd>Esc</kbd> exit
-        </span>
-      )}
     </div>
   );
   return (
@@ -115,10 +113,7 @@ export function MapPromptPanel({ ctx, pr }: { ctx: TourCtx; pr: MapPromptState }
     >
       <StorageBanner ctx={ctx} />
       <div className="sec">
-        <span className="eyebrow">
-          {where}
-          {!pr.review && chapters.length ? ` · ${pr.ch + 1} of ${chapters.length}` : ""}
-        </span>
+        <span className="eyebrow">{where}</span>
         <h2 className="question">{mapQuestion(model, p)}</h2>
         {!done && (
           <p className="muted small">
@@ -309,7 +304,11 @@ export function PickPanel({ ctx, pr }: { ctx: TourCtx; pr: PickPromptState }) {
   const fn = `${cm.syms[pr.pk.s].n}()`;
   const sel = new Set(pr.sel);
   const v = ctx.view;
-  const back = v.from ? (
+  const back = pr.inStack ? (
+    <button type="button" className="btn ghost sm" onClick={() => ctx.patch({ prompt: null })}>
+      <ChevronLeft aria-hidden="true" /> Back to the stack
+    </button>
+  ) : v.from ? (
     <button type="button" className="btn ghost sm" onClick={() => ctx.go("street", { route: v.from ?? undefined })}>
       <ChevronLeft aria-hidden="true" /> Back to {v.from}
     </button>
@@ -417,8 +416,13 @@ export function PickPanel({ ctx, pr }: { ctx: TourCtx; pr: PickPromptState }) {
 export function ReviewPanel({ ctx }: { ctx: TourCtx }) {
   const { recall, model } = ctx;
   const r = ctx.view.review;
-  const done = r && r.i >= r.queue.length ? r : null;
+  // A summary needs at least one card answered or skipped; an empty queue is "Nothing due" (spec §11).
+  const done = r && r.i >= r.queue.length && r.results.length > 0 ? r : null;
+  const graded = done ? done.results.filter((x) => x.ok != null) : [];
+  const right = graded.filter((x) => x.ok).length;
+  const skippedN = done ? done.results.length - graded.length : 0;
   const nd = nextDue(recall.store);
+  const anyCards = Object.keys(recall.store.cards).length > 0;
   const title = (id: string) => {
     const c = parseCard(id);
     if (c.kind === "map") {
@@ -455,12 +459,11 @@ export function ReviewPanel({ ctx }: { ctx: TourCtx }) {
         <>
           <div className="sec">
             <span className="eyebrow">Due cards done</span>
-            <h2>
-              {done.results.filter((x) => x.ok === true).length} of {done.results.filter((x) => x.ok != null).length} right
-            </h2>
+            <h2>{graded.length ? `${right} of ${graded.length} right` : `${plural(skippedN, "card")} skipped`}</h2>
             <p className="muted small">
-              {nd ? `Next card due ${dayLabel(nd)}.` : "Nothing scheduled after this."} The ones you missed come back
-              tomorrow.
+              {nd ? `Next card due ${dayLabel(nd)}.` : "Nothing else is scheduled."}
+              {graded.length > right ? " The ones you missed come back tomorrow." : ""}
+              {skippedN ? " Skipped cards stay due." : ""}
             </p>
           </div>
           <div className="t-list">
@@ -485,9 +488,13 @@ export function ReviewPanel({ ctx }: { ctx: TourCtx }) {
           </span>
           <h2>Nothing due</h2>
           <p className="muted">
-            {nd
-              ? `Next card due ${dayLabel(nd)}.`
-              : "No cards yet. They come from the predict prompts in Learn and on a call street, from the blast-radius picks, and from answers you check."}
+            {r?.queue.length
+              ? "The due cards ask about parts of the analysis that aren't available right now, so they can't open."
+              : nd
+                ? `Next card due ${dayLabel(nd)}.`
+                : anyCards
+                  ? "Every card you've answered is learned, so none come back."
+                  : "No cards yet. They come from the predict prompts in Learn and on a call street, from the blast-radius picks, and from answers you check."}
           </p>
         </div>
       )}
@@ -496,6 +503,19 @@ export function ReviewPanel({ ctx }: { ctx: TourCtx }) {
 }
 
 /* ── Answer it (the grader) ────────────────────────────────────────── */
+
+/** Why a check came back without a verdict, in the UI's words (never the server's). */
+const FAILURE_TEXT: Record<GradeFailure, string> = {
+  gone: "This question changed since the tour loaded, so it can't be checked. Reload the tour to get the current questions.",
+  reanalyzing: "The repository is being analysed again, so answers can't be checked for a moment. Try again shortly, or judge it yourself.",
+  quota: "Today's quota is used up, so answers can't be checked until tomorrow. Judge this one yourself.",
+  rate: "That's 60 checks this hour. Try again later, or judge this one yourself.",
+  unavailable: "Couldn't grade it: neither grading model answered. Try again, or judge it yourself.",
+  signin: "Your session has ended, so the answer couldn't be checked. Sign in again, or judge it yourself.",
+  server: "The server couldn't check it. Try again, or judge it yourself.",
+  timeout: "The check took too long. Try again, or judge it yourself.",
+  network: "Couldn't reach the server. Check your connection and try again, or judge it yourself.",
+};
 
 const VERDICT: Record<string, [string, string]> = {
   correct: ["correct", "viz-cat-2"],
@@ -587,7 +607,8 @@ export function AnswerPanel({ ctx }: { ctx: TourCtx }) {
   const len = a.answer.trim().length;
   const short = a.tried && len < 15;
   const correct = graded && r.ok && r.verdict === "correct";
-  const offline = refused === "unavailable" || a.failure != null;
+  const retry = refused === "unavailable" || gradeRetryable(a.failure);
+  const gone = a.failure === "gone";
   const decide = (
     <>
       <button type="button" className={`btn${correct ? "" : " primary"}`} onClick={() => ctx.decide(false)}>
@@ -599,32 +620,30 @@ export function AnswerPanel({ ctx }: { ctx: TourCtx }) {
       </button>
     </>
   );
-  const failureText =
-    a.failure === "rate"
-      ? "That's 60 checks this hour. Judge this one yourself, or try again later."
-      : a.failure === "quota"
-        ? "Today's quota is used up, so answers can't be checked until tomorrow. Judge this one yourself."
-        : a.failure === "timeout"
-          ? "The check took too long. Try again, or judge it yourself."
-          : a.failure === "network"
-            ? "Couldn't reach the server. Try again, or judge it yourself."
-            : refused === "unavailable"
-              ? "Neither grading model answered. Try again, or judge it yourself."
-              : refused === "no_evidence"
-                ? "The code this question cites couldn't be read, so there's nothing to check against. Judge it yourself."
-                : null;
+  const failureText = a.failure
+    ? FAILURE_TEXT[a.failure]
+    : refused === "unavailable"
+      ? FAILURE_TEXT.unavailable
+      : refused === "no_evidence"
+        ? "The code this question cites couldn't be read, so there's nothing to check against. Judge it yourself."
+        : null;
   return (
     <Frame
       header={header}
       footer={
         <div className="navrow">
-          {offline && (
+          {retry && (
             <button type="button" className="btn" onClick={ctx.checkAnswer} disabled={a.busy}>
               <RefreshCw aria-hidden="true" />
               Try again
             </button>
           )}
-          {graded || failureText ? (
+          {gone ? (
+            <button type="button" className="btn primary" onClick={() => window.location.reload()}>
+              <RefreshCw aria-hidden="true" />
+              <span className="nx">Reload the tour</span>
+            </button>
+          ) : graded || failureText ? (
             decide
           ) : (
             <button type="button" className="btn primary" onClick={ctx.checkAnswer} disabled={a.busy}>
@@ -688,10 +707,10 @@ export function AnswerPanel({ ctx }: { ctx: TourCtx }) {
           </p>
         </div>
       )}
-      {graded && (
+      {(graded || (failureText && !gone)) && (
         <p className="muted small">
-          {!correct && "Review the feedback, then decide. "}
-          “Got it” brings it back in three days; “Not yet” brings it back tomorrow.
+          {graded && !correct && "Review the feedback, then decide. "}
+          {decideLine(ctx.recall.store, q.id)}
         </p>
       )}
       {!graded && !failureText && (

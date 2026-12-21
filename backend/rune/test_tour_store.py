@@ -9,7 +9,8 @@ from collections.abc import Callable
 import pytest
 
 from rune.cache import AnalysisCache
-from rune.tour.store import TOUR_TABLE, TOUR_TTL_SECONDS, TourStore, decode_blob, encode_blob
+from rune.tour import store as store_mod
+from rune.tour.store import TABLE_RECHECK_S, TOUR_TABLE, TOUR_TTL_SECONDS, TourStore, decode_blob, encode_blob
 
 REPO = "aaaaaaaaaaaa"
 CALLS = {
@@ -260,6 +261,24 @@ def test_a_missing_table_is_reported_once_and_memory_and_redis_still_serve(caplo
     assert caplog.text.count("004_tour.sql") == 1
     assert store.get(REPO, "calls") == CALLS
     assert _store(redis=redis).get(REPO, "text") == TEXT
+
+
+def test_a_missing_table_is_asked_about_again_later():
+    supabase = FakeSupabase(fail_with="{'code': 'PGRST205', 'message': 'Could not find the table'}")
+    store = _store(supabase=supabase)
+    assert store.get(REPO, "text") is None
+    assert store.get(REPO, "text") is None
+    assert supabase.ops("select") == 1
+
+    store._missing_until -= TABLE_RECHECK_S  # ten minutes on: the migration may have run since
+    store.get(REPO, "text")
+    assert supabase.ops("select") == 2
+
+
+def test_a_blob_that_inflates_past_the_cap_is_refused(monkeypatch):
+    monkeypatch.setattr(store_mod, "_MAX_JSON_BYTES", 64)
+    assert decode_blob(encode_blob({"x": "y" * 1000})) is None
+    assert decode_blob(encode_blob({"x": 1})) == {"x": 1}
 
 
 def test_a_failed_read_is_a_miss_and_not_remembered():

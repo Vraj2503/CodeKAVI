@@ -5,7 +5,7 @@
  */
 
 import type { Recorded } from "./recall";
-import type { GradeQuestion, Pick, PickChip, StreetPrompt } from "./practice";
+import type { GradeFailure, GradeQuestion, Pick, PickChip, StreetPrompt } from "./practice";
 import type { GradeResult } from "./types";
 
 export type Screen =
@@ -25,22 +25,7 @@ export type Screen =
   | "review"
   | "answer";
 
-/** Screens that step with ← and → and show the stepper under the map. */
-export const STEPPED: readonly Screen[] = ["learn", "recall", "changes", "ask"];
-/** Screens with a map worth showing on a phone (the rest hide it there). */
-export const MAP_SCREENS: readonly Screen[] = [
-  "learn",
-  "recall",
-  "changes",
-  "ask",
-  "stage",
-  "follow",
-  "street",
-  "stands",
-  "predict",
-];
-
-export type StateKind = "empty" | "changes-none" | "quota" | "nomatch" | "nocalls" | "asking";
+export type StateKind = "empty" | "changes-none" | "quota" | "nomatch" | "nosearch" | "nocalls" | "asking";
 
 /** Where a stack or an answer screen was opened from, for its Back button. */
 export interface Ret {
@@ -87,6 +72,8 @@ export interface PickPromptState {
   answered: { ok: boolean; right: number; missed: string[]; extra: string[] } | null;
   card: Recorded | null;
   review: boolean;
+  /** Opened from the stack it veils: Back lifts the veil, and the stack keeps its own way back. */
+  inStack?: boolean;
 }
 
 export type PromptState = MapPromptState | StreetPromptState | PickPromptState;
@@ -103,8 +90,8 @@ export interface AnswerState {
   tried: boolean;
   busy: boolean;
   result: GradeResult | null;
-  /** A request failure (rate limit, network): shown in place of a verdict. */
-  failure: "rate" | "quota" | "network" | "timeout" | null;
+  /** A request failure (rate limit, network, …): shown in place of a verdict. */
+  failure: GradeFailure | null;
   back: Ret | null;
   review: boolean;
 }
@@ -224,9 +211,16 @@ export function parseHash(hash: string): HashTarget {
   return { screen: "home" };
 }
 
-/** The hash for a view (state screens keep the hash of where they were reached from). */
+/**
+ * The hash for a view (state screens keep the hash of where they were reached from).
+ * A review session is `#review` on every card, so a reload carries on reviewing; a map
+ * prompt is `#predict/N` for as long as it is on screen.
+ */
 export function hashOf(v: View): string | null {
   const enc = encodeURIComponent;
+  if (v.screen === "state") return null;
+  if (v.review) return "review";
+  if (v.prompt?.kind === "map") return `predict/${v.prompt.ch}`;
   switch (v.screen) {
     case "home":
       return "home";
@@ -246,14 +240,13 @@ export function hashOf(v: View): string | null {
     case "street":
       return v.route ? `street/${enc(v.route)}` : "follow";
     case "stands":
-      return `stands/${enc(v.file || v.sym || "")}`;
+      return v.file || v.sym ? `stands/${enc(v.file || v.sym || "")}` : null;
     case "predict":
-      return v.prompt && v.prompt.kind === "map" ? `predict/${v.prompt.ch}` : "learn";
+      return "learn";
     case "review":
       return "review";
     case "answer":
-      return v.answer ? `answer/${enc(v.answer.q.id)}` : "questions";
-    case "state":
-      return null;
+      // No question yet (a reload before the prose that writes it): keep the hash and try again.
+      return v.answer ? `answer/${enc(v.answer.q.id)}` : null;
   }
 }

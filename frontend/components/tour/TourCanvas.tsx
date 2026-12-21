@@ -3,10 +3,10 @@
 import { Check, Minus, Network, Pause, Play, Plus, Scan, Workflow } from "lucide-react";
 import { useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import {
-  createTourEngine, stageSpec, systemSpec, type DepthModel, type SelectEvent, type StreetModel,
+  createTourEngine, stageSpec, systemSpec, type DepthModel, type SceneSpec, type SelectEvent, type StreetModel,
 } from "@/lib/tour/engine";
 import type { TourCtx } from "./context";
-import { mapStateFor } from "./scene";
+import { mapOnPhone, mapStateFor } from "./scene";
 
 export function TourCanvas({ ctx, depth, street, packets, onTogglePackets, onStep }: {
   ctx: TourCtx;
@@ -24,14 +24,16 @@ export function TourCanvas({ ctx, depth, street, packets, onTogglePackets, onSte
   const minimapRef = useRef<HTMLDivElement>(null);
   const activeStepRef = useRef<HTMLButtonElement>(null);
   const engine = useRef<ReturnType<typeof createTourEngine> | null>(null);
-  const activeScene = useRef("");
+  const activeScene = useRef<SceneSpec | null>(null);
   const focusKey = useRef("");
   const playing = useRef(false);
   const stage = view.screen === "stage" ? view.stage : null;
   const spec = useMemo(() => {
     const scene = stage ? stageSpec(stage, model.stages, model.system) : systemSpec(model.system, model.stages);
-    return { ...scene, key: model.key + ":" + model.text.status + ":" + scene.key };
-  }, [model.key, model.stages, model.system, model.text.status, stage]);
+    // keyed by analysis and scene: new prose changes the words, not the key, so the engine
+    // swaps them in place instead of replaying the entrance
+    return { ...scene, key: model.key + ":" + scene.key };
+  }, [model.key, model.stages, model.system, stage]);
   const screen = view.screen;
   const isMapPrompt = view.prompt?.kind === "map";
   const historyScreen = screen === "learn" || screen === "recall" || screen === "changes" || screen === "ask";
@@ -40,8 +42,7 @@ export function TourCanvas({ ctx, depth, street, packets, onTogglePackets, onSte
     : screen === "ask" ? question?.steps.map((s) => s.title) ?? []
     : model.stops.map((s) => s.label);
   const index = isMapPrompt && view.prompt?.kind === "map" ? view.prompt.returnStep - 1 : view.step;
-  const phoneMap = historyScreen || isMapPrompt || screen === "stage" || screen === "street" || screen === "stands";
-  const hidden = phone && !phoneMap;
+  const hidden = phone && !mapOnPhone(view);
   const showSteps = !phone && (historyScreen || isMapPrompt) && steps.length > 0;
   const loadingDepth = (screen === "street" || screen === "stands") && !depth && ctx.callsStatus === "loading";
   const streetPrompt = view.prompt?.kind === "street" ? view.prompt : null;
@@ -85,7 +86,7 @@ export function TourCanvas({ ctx, depth, street, packets, onTogglePackets, onSte
     if (hidden || !hostRef.current) return;
     const instance = createTourEngine(hostRef.current, { label: "Repository tour scene" });
     engine.current = instance;
-    activeScene.current = "";
+    activeScene.current = null;
     focusKey.current = "";
     playing.current = false;
     const detachMinimap = minimapRef.current ? instance.attachMinimap(minimapRef.current) : undefined;
@@ -131,11 +132,21 @@ export function TourCanvas({ ctx, depth, street, packets, onTogglePackets, onSte
     let cancelled = false;
     async function render() {
       if (!instance) return;
-      if (activeScene.current !== spec.key || (!depth && instance.mode !== "map")) {
-        await instance.showMap(spec, { animate: !depth });
-        if (cancelled) return;
-        activeScene.current = spec.key;
-        focusKey.current = "";
+      if (activeScene.current !== spec || (!depth && instance.mode !== "map")) {
+        // a new scene, or the map again after a street, refits the camera; new prose for the
+        // scene on show keeps it (and the spotlight doesn't replay)
+        if (activeScene.current?.key !== spec.key || instance.mode !== "map") focusKey.current = "";
+        const shown = instance.showMap(spec, { animate: !depth });
+        if (depth) {
+          // under a street or a stack the map is only the minimap: it loads underneath, and a
+          // slow or failed layout doesn't hold the depth view up (nor is it retried every step)
+          activeScene.current = spec;
+          shown.catch((error: unknown) => console.warn("Tour map layout failed under a depth view", error));
+        } else {
+          await shown; // a failure shows "Try again"; the scene isn't marked shown, so it is retried
+          if (cancelled) return;
+          activeScene.current = spec;
+        }
       }
       if (depth) {
         const follow = view.playing && !playing.current ? "always" : true;

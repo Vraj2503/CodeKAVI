@@ -30,6 +30,17 @@ export function sceneKeyFor(v: View): string {
   return v.screen === "stage" && v.stage ? `stage:${v.stage}` : "system";
 }
 
+const PHONE_MAP_SCREENS: readonly View["screen"][] = ["learn", "recall", "changes", "ask", "predict", "stage"];
+
+/**
+ * Whether a phone shows the map on this screen. A street or a stack has no canvas there: the
+ * panel's step list and card carry it (spec §6). TourView lays the workspace out with this,
+ * and TourCanvas renders nothing when it is false, so the two never disagree.
+ */
+export function mapOnPhone(v: Pick<View, "screen" | "prompt">): boolean {
+  return v.prompt?.kind === "map" || PHONE_MAP_SCREENS.includes(v.screen);
+}
+
 /** Stops revealed by the time stop `k` is reached (the recap reveals everything). */
 export function revealedAt(model: TourModel, k: number): Set<string> {
   const set = new Set<string>();

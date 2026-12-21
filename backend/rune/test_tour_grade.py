@@ -38,7 +38,15 @@ class FakeProvider:
         self.calls: list[dict] = []
 
     async def generate_with_usage(
-        self, system_prompt, user_prompt, temperature=0.3, max_tokens=4096, json_mode=False, user_id=None
+        self,
+        system_prompt,
+        user_prompt,
+        temperature=0.3,
+        max_tokens=4096,
+        json_mode=False,
+        user_id=None,
+        retry_rate_limit=True,
+        reasoning_effort=None,
     ):
         self.calls.append(
             {
@@ -48,6 +56,8 @@ class FakeProvider:
                 "max_tokens": max_tokens,
                 "json_mode": json_mode,
                 "user_id": user_id,
+                "retry_rate_limit": retry_rate_limit,
+                "reasoning_effort": reasoning_effort,
             }
         )
         reply = self.replies.pop(0)
@@ -118,6 +128,7 @@ async def test_groq_grades_first_with_the_proxys_settings(providers):
     assert isinstance(result["ms"], int)
     call = providers["groq"].calls[0]
     assert (call["temperature"], call["max_tokens"], call["json_mode"], call["user_id"]) == (0, 900, True, "user-a")
+    assert (call["retry_rate_limit"], call["reasoning_effort"]) == (False, "low")  # Gemini at once on a 429
     assert call["system"] == SYSTEM_PROMPT
     assert "QUESTION: Why does it check the algorithm?" in call["user"]
     assert f"EVIDENCE:\n{AUTH}:41| auth line 41" in call["user"]

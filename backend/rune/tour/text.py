@@ -21,7 +21,7 @@ from collections.abc import Awaitable, Callable
 from typing import Any
 
 from rune.exceptions import ProviderError, RateLimitError
-from rune.fact_store import file_description, top_symbols
+from rune.fact_store import file_description, lead_symbol, top_symbols
 from rune.llm.prompts import UNTRUSTED_CODE_DISCLAIMER
 from rune.llm.providers import get_provider
 from rune.tour.model import KIND_CAT, MAX_STAGES, MODEL_VERSION
@@ -40,11 +40,21 @@ STAGE_FILES = 12
 EXCERPTS_PER_STAGE = 3
 EXCERPT_MAX_LINES = 40
 CODE_MAX_LINES = 24
+#: Characters of one excerpt line the model sees (a minified line would fill the prompt).
+EXCERPT_LINE_CHARS = 240
+#: Output budgets. A reasoning model spends part of them thinking; the grouping lists every file.
+GROUP_MAX_TOKENS = 8000
+STOP_MAX_TOKENS = 3000
 
 ReadLines = Callable[[str], Awaitable[list[str] | None]]
 
 _LANG = {".py": "py", ".ts": "ts", ".tsx": "ts", ".js": "js", ".jsx": "js", ".mjs": "js", ".go": "go", ".rs": "rs"}
 _SLUG = re.compile(r"[^a-z0-9]+")
+#: HTML a model might write. Generics such as `List<T>` or `Promise<void>` aren't tags and stay.
+_TAG = re.compile(
+    r"</?(?:a|b|i|u|s|em|strong|code|pre|br|hr|p|div|span|ul|ol|li|h[1-6]|img|table|thead|tbody|tr|td|th"
+    r"|sup|sub|small|mark|blockquote|script|style|iframe|svg)\b[^<>]{0,200}>"
+)
 
 
 class TextError(Exception):
@@ -96,8 +106,13 @@ Rules:
 
 def _clip(text: Any, limit: int) -> str:
     s = re.sub(r"\s+", " ", str(text or "")).strip()
-    s = re.sub(r"<[^>]{0,200}>", "", s)  # no markup survives, even if a model writes some
+    s = _TAG.sub("", s)  # no markup survives, even if a model writes some
     return s if len(s) <= limit else s[: limit - 1].rstrip() + "…"
+
+
+def _items(value: Any) -> list:
+    """A list from a model's JSON, or [] when it wrote something else there."""
+    return value if isinstance(value, list) else []
 
 
 def _parse_json(text: str) -> dict | None:
@@ -118,7 +133,11 @@ def _parse_json(text: str) -> dict | None:
 
 
 async def complete_json(system: str, user: str, *, max_tokens: int, user_id: str | None) -> tuple[dict, dict]:
-    """Groq first; Gemini when Groq fails, rate-limits or twice returns something that isn't JSON."""
+    """Groq first; Gemini when Groq fails, rate-limits or twice returns something that isn't JSON.
+
+    Groq gets one try per call (no backoff sleeps) and low reasoning effort: a rate limit goes
+    to Gemini at once, and the prose is short.
+    """
     errors: list[str] = []
     for name in ("groq", "gemini"):
         try:
@@ -129,7 +148,14 @@ async def complete_json(system: str, user: str, *, max_tokens: int, user_id: str
         for _ in range(2):
             try:
                 content, usage = await provider.generate_with_usage(
-                    system, user, temperature=0.2, max_tokens=max_tokens, json_mode=True, user_id=user_id
+                    system,
+                    user,
+                    temperature=0.2,
+                    max_tokens=max_tokens,
+                    json_mode=True,
+                    user_id=user_id,
+                    retry_rate_limit=False,
+                    reasoning_effort="low",
                 )
             except (RateLimitError, ProviderError) as e:
                 errors.append(f"{name}: {type(e).__name__}")
@@ -182,11 +208,11 @@ def parse_grouping(data: dict, allowed: list[str]) -> dict[str, dict] | None:
     ok = set(allowed)
     seen: set[str] = set()
     out: dict[str, dict] = {}
-    for raw in (data.get("stages") or [])[:MAX_STAGES]:
+    for raw in _items(data.get("stages"))[:MAX_STAGES]:
         if not isinstance(raw, dict):
             continue
         sid = _SLUG.sub("-", str(raw.get("id") or raw.get("label") or "").lower()).strip("-")[:24]
-        files = [p for p in raw.get("files") or [] if isinstance(p, str) and p in ok and p not in seen]
+        files = [p for p in _items(raw.get("files")) if isinstance(p, str) and p in ok and p not in seen]
         if not sid or sid in out or not files:
             continue
         seen.update(files)
@@ -201,19 +227,20 @@ def parse_grouping(data: dict, allowed: list[str]) -> dict[str, dict] | None:
 
 
 async def _excerpts(stage: dict, facts: dict[str, dict], read: ReadLines) -> list[dict]:
-    """Up to EXCERPTS_PER_STAGE excerpts: the busiest function of each of the stage's top files."""
+    """Up to EXCERPTS_PER_STAGE excerpts: the busiest function of each of the stage's top files
+    (a file of classes only, its first class)."""
     out: list[dict] = []
     for f in stage["files"]:
         if len(out) >= EXCERPTS_PER_STAGE:
             break
-        syms = top_symbols(facts.get(f["path"]), 1)
-        if not syms:
+        sym = lead_symbol(facts.get(f["path"]))
+        if not sym:
             continue
         lines = await read(f["path"])
         if not lines:
             continue
-        start = max(1, int(syms[0].get("line") or 1))
-        end = int(syms[0].get("end_line") or start)
+        start = max(1, int(sym.get("line") or 1))
+        end = int(sym.get("end_line") or start)
         end = min(len(lines), max(start, min(end, start + EXCERPT_MAX_LINES - 1)))
         if start > len(lines):
             continue
@@ -240,7 +267,7 @@ def stop_prompt(stop: dict, stage: dict, model: dict, facts: dict[str, dict], ex
         lines.append("Links: " + "; ".join(links[:10]))
     for ex in excerpts:
         lines.append(f"--- {ex['file']} lines {ex['start']}-{ex['end']} ---")
-        lines += [f"{ex['start'] + i} | {text}" for i, text in enumerate(ex["lines"])]
+        lines += [f"{ex['start'] + i} | {text[:EXCERPT_LINE_CHARS]}" for i, text in enumerate(ex["lines"])]
     if not excerpts:
         lines.append("(No code excerpts are available: cite nothing, keep claims to what the file list shows.)")
     return "\n".join(lines)
@@ -276,7 +303,7 @@ def _code_block(pick: Any, excerpts: list[dict]) -> dict | None:
     end = min(ex["end"], max(start, end), start + CODE_MAX_LINES - 1)
     lines = ex["lines"][start - ex["start"] : end - ex["start"] + 1]
     hl: list[int] = []
-    for n in pick.get("hl") or []:
+    for n in _items(pick.get("hl")):
         try:
             k = int(n)
         except (TypeError, ValueError):
@@ -290,11 +317,11 @@ def _code_block(pick: Any, excerpts: list[dict]) -> dict | None:
 def parse_stop(data: dict, excerpts: list[dict]) -> dict:
     """The stop's prose, every citation checked against the excerpts."""
     how = []
-    for item in (data.get("how") or [])[:4]:
+    for item in _items(data.get("how"))[:4]:
         if isinstance(item, dict) and item.get("text"):
             how.append({"text": _clip(item["text"], 280), "cite": _in_excerpt(item.get("cite"), excerpts)})
     recall = []
-    for item in (data.get("recall") or [])[:2]:
+    for item in _items(data.get("recall"))[:2]:
         if isinstance(item, dict) and item.get("text"):
             recall.append({"text": _clip(item["text"], 240), "cite": _in_excerpt(item.get("cite"), excerpts)})
     raw_q = data.get("question")
@@ -333,11 +360,11 @@ async def write_text(
     intro, examples = "", []
     prompt, listed = group_prompt(folder_model, facts, importance)
     try:
-        data, meta = await complete_json(GROUP_SYSTEM, prompt, max_tokens=3000, user_id=user_id)
+        data, meta = await complete_json(GROUP_SYSTEM, prompt, max_tokens=GROUP_MAX_TOKENS, user_id=user_id)
         tokens += meta.get("tokens", 0)
         grouping = parse_grouping(data, listed)
         intro = _clip(data.get("intro"), 600)
-        examples = [_clip(q, 120) for q in (data.get("examples") or []) if isinstance(q, str) and q.strip()][:3]
+        examples = [_clip(q, 120) for q in _items(data.get("examples")) if isinstance(q, str) and q.strip()][:3]
     except TextError as e:
         logger.warning("tour text: grouping failed, keeping the folder map: %s", e)
     model = model_for(grouping) if grouping else folder_model
@@ -349,16 +376,20 @@ async def write_text(
         if not stage:
             return stop["id"], None, 0
         async with sem:
-            excerpts = await _excerpts(stage, facts, read)
             try:
+                excerpts = await _excerpts(stage, facts, read)
                 data, m = await complete_json(
-                    STOP_SYSTEM, stop_prompt(stop, stage, model, facts, excerpts), max_tokens=1400, user_id=user_id
+                    STOP_SYSTEM,
+                    stop_prompt(stop, stage, model, facts, excerpts),
+                    max_tokens=STOP_MAX_TOKENS,
+                    user_id=user_id,
                 )
-            except TextError as e:
+                parsed = parse_stop(data, excerpts)
+            except Exception as e:  # TextError, a failed read, a reply of the wrong shape
                 logger.warning("tour text: stop %s failed: %s", stop["id"], e)
                 return stop["id"], None, 0
         meta.update({k: v for k, v in m.items() if k != "tokens"})
-        return stop["id"], parse_stop(data, excerpts), int(m.get("tokens") or 0)
+        return stop["id"], parsed, int(m.get("tokens") or 0)
 
     results = await asyncio.gather(*(one(s) for s in model["stops"] if s["id"] != "recap"))
     stops = {sid: text for sid, text, _ in results if text}

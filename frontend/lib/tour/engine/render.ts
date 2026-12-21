@@ -256,7 +256,9 @@ export function renderMap(doc: Document, L: MapLayers, P: MapScene, ids: DefIds)
     const el = svgEl(doc, "path", { class: `ts-link ts-lt-${l.type}`, d: l.d, "marker-end": url(ids.arrow), "marker-start": l.both ? url(ids.arrow) : null }, L.links);
     svgEl(doc, "path", { class: "ts-link-hit", d: l.d, "data-link": l.id }, L.links);
     const xray = svgEl(doc, "path", { class: "ts-xray", d: l.d }, L.xray);
-    const label = svgEl(doc, "g", { class: `ts-pill ts-off ts-tone-${l.type === "import" ? "import" : "link"} ${fsClass(l.type === "import" ? PILL_FONT * 0.95 : PILL_FONT)}`, "data-link": l.id }, L.labels);
+    // like every pill, hidden from screen readers: a hidden label keeps its old text, and the
+    // labels shown are read in the aria-labels of the entities they join (applyVisuals)
+    const label = svgEl(doc, "g", { class: `ts-pill ts-off ts-tone-${l.type === "import" ? "import" : "link"} ${fsClass(l.type === "import" ? PILL_FONT * 0.95 : PILL_FONT)}`, "data-link": l.id, "aria-hidden": "true" }, L.labels);
     links.set(l.id, { el, xray, trail, label });
   }
   const ents = new Map<string, EntityEls>();

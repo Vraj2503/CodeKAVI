@@ -114,7 +114,7 @@ export interface OrphanBucket {
 
 export interface ChangeStep {
   stage: string;
-  files: { path: string; change: "changed" | "cosmetic" | "deleted" }[];
+  files: { path: string; change: "changed" | "cosmetic" | "added" | "deleted" }[];
 }
 
 export interface Changes {
@@ -148,10 +148,13 @@ export interface TourModel {
   deck: DeckQuestion[];
   groups: Record<string, string>;
   orphans: OrphanBucket[];
+  /** Null on a first analysis: there is no earlier one to compare with. */
   changes: Changes | null;
   /** Written with the prose; missing until then. */
   intro?: string;
   examples?: string[];
+  /** Stage ids for the refresher, heaviest first. Part of the deterministic model, so there before the prose. */
+  recallOrder?: string[];
   text: TextStatus;
   calls: "ready" | "missing";
 }

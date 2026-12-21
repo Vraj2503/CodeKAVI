@@ -8,7 +8,7 @@
  */
 import { clearEl, itemAt, setAttrs, svgEl, svgText } from "./dom";
 import { bboxOf, boxInside, clamp, EASE, iso, lerp, r2, unionBox } from "./geometry";
-import { bestSpot, boxOf, buildScene, PILL_FONT, PILL_H, specSignature, type Link, type MapScene } from "./layout";
+import { bestSpot, boxOf, buildScene, PILL_FONT, PILL_H, PILL_TEXT_MAX, specShape, specSignature, type Link, type MapScene } from "./layout";
 import { createOverviewLabels } from "./overview";
 import {
   buildDefs,
@@ -27,8 +27,8 @@ import {
   type RenderedMap,
 } from "./render";
 import { callText, DEPTH } from "./street/model";
-import { applyDepthState, depthPill, drawDepth, itemGeom, packetSpot, type DepthLayers, type DrawnDepth } from "./street/render";
-import { fontsReady, textW } from "./text";
+import { applyDepthState, depthPill, drawDepth, isReadable, itemGeom, packetSpot, type DepthLayers, type DrawnDepth, type DrawnItem } from "./street/render";
+import { fitW, fontsReady, textW } from "./text";
 import type {
   Box,
   Camera,
@@ -57,9 +57,16 @@ const DEFAULT_INSETS: Insets = { top: 24, right: 24, bottom: 24, left: 24 };
 const CAM_MS = 440;
 /** Scene swap fade. */
 const FADE_MS = 200;
-/** Map entrance: stagger × index, then each block lands in ENTER_MS. */
+/**
+ * Map entrance: stagger × index, then each block lands in ENTER_MS. A big scene shares
+ * ENTER_SPREAD between its blocks (and LINK_SPREAD between its links), so the whole entrance
+ * stays short (DESIGN.md: ≤ 60 ms × index).
+ */
 const ENTER_STAGGER = 45;
 const ENTER_MS = 420;
+const ENTER_SPREAD = 900;
+const LINK_STAGGER = 22;
+const LINK_SPREAD = 600;
 /** Packet speed, px per second, and the most packets alive at once. */
 const SPEED = 150;
 const MAX_PACKETS = 30;
@@ -237,6 +244,14 @@ export function createTourEngine(host: HTMLElement, opts: EngineOptions = {}): T
   let focusKey: string | null = null;
   let focusRing: SVGPathElement | null = null;
   let hoverEl: Element | null = null;
+  /**
+   * Focus came to the scene from a click or tap, not Tab: ← and → are then left to the chrome
+   * (they step the tour) until a key starts moving between blocks.
+   */
+  let byPointer = false;
+  let focusingByPointer = false;
+  /** The flows asked for, resolved again when the same map is redrawn with new words. */
+  let flowSpecs: readonly FlowSpec[] = [];
 
   const listeners: Listeners = { select: new Set(), camera: new Set(), hover: new Set(), open: new Set() };
   function emit<K extends keyof TourEvents>(type: K, e: TourEvents[K]): void {
@@ -605,15 +620,16 @@ export function createTourEngine(host: HTMLElement, opts: EngineOptions = {}): T
     );
   }
 
-  /** Blocks drop in one after another (45 ms apart, 420 ms each), then the links draw. */
+  /** Blocks drop in one after another (≤ 45 ms apart, 420 ms each), then the links draw. */
   function mapEntrance(R: RenderedMap, delay = 40): void {
     if (reduced) return;
     const ents = [...R.P.ents].sort((a, b) => a.u - b.u || a.v - b.v);
     const landed = new Map<string, number>();
+    const step = Math.min(ENTER_STAGGER, ENTER_SPREAD / Math.max(1, ents.length));
     ents.forEach((e, i) => {
       const rec = R.ents.get(e.id);
       if (!rec) return;
-      const d = delay + i * ENTER_STAGGER;
+      const d = delay + i * step;
       const inner = rec.pill ? (rec.pill.firstElementChild as SVGGElement | null) : null;
       rec.lift.setAttribute("transform", "translate(0 -80)");
       rec.lift.style.opacity = "0";
@@ -639,8 +655,9 @@ export function createTourEngine(host: HTMLElement, opts: EngineOptions = {}): T
       landed.set(e.id, d + ENTER_MS * 0.8);
     });
     let n = 0;
+    const linkStep = Math.min(LINK_STAGGER, LINK_SPREAD / Math.max(1, R.P.links.length));
     for (const l of R.P.links) {
-      const start = Math.max(landed.get(l.from) ?? delay, landed.get(l.to) ?? delay) + 30 + n++ * 22;
+      const start = Math.max(landed.get(l.from) ?? delay, landed.get(l.to) ?? delay) + 30 + n++ * linkStep;
       drawLink(R, l, start, 320);
     }
   }
@@ -664,6 +681,23 @@ export function createTourEngine(host: HTMLElement, opts: EngineOptions = {}): T
     for (const b of v.badges ?? []) if (b && P.byId.has(b.id)) badges.set(b.id, String(b.text));
     const waypoints = new Map<string, string>();
     for (const w of v.waypoints ?? []) if (w && P.byId.has(w.id)) waypoints.set(w.id, String(w.n));
+    // the link labels on show, in words, for the entities they join (pills are aria-hidden)
+    const says = new Map<string, string[]>();
+    const say = (id: string, text: string) => {
+      const list = says.get(id);
+      if (list) list.push(text);
+      else says.set(id, [text]);
+    };
+    for (const l of P.links) {
+      if (!showLabels.has(l.id) || !(l.label || l.back)) continue;
+      const a = P.byId.get(l.from);
+      const b = P.byId.get(l.to);
+      if (!a || !b) continue;
+      const what = l.label ? `${l.label} ` : "";
+      const back = l.back ? `, ${l.back} back` : "";
+      say(a.id, `${what}to ${b.label}${back}`);
+      say(b.id, `${what}from ${a.label}${back}`);
+    }
 
     for (const e of P.ents) {
       const rec = R.ents.get(e.id);
@@ -679,7 +713,12 @@ export function createTourEngine(host: HTMLElement, opts: EngineOptions = {}): T
       if (badge) aria += `, ${badge}`;
       const wp = waypoints.get(e.id);
       if (wp) aria += `, stop ${wp}`;
+      const words = says.get(e.id);
+      if (words) aria += `, ${words.join("; ")}`;
       rec.el.setAttribute("aria-label", aria);
+      // the one entity the screen is about (the stop, the step, the question's stage)
+      if (active.size === 1 && active.has(e.id)) rec.el.setAttribute("aria-current", "true");
+      else rec.el.removeAttribute("aria-current");
     }
     for (const l of P.links) {
       const rec = R.links.get(l.id);
@@ -714,9 +753,10 @@ export function createTourEngine(host: HTMLElement, opts: EngineOptions = {}): T
     for (const e of visibleEnts) if (e.pill) placed.push([e.pill.x - e.pill.w / 2, e.pill.y - PILL_H / 2, e.pill.x + e.pill.w / 2, e.pill.y + PILL_H / 2 + 2]);
     clearEl(R.marks);
     shownLabelRects = [];
-    for (const [id, text] of badges) {
+    for (const [id, full] of badges) {
       const e = P.byId.get(id);
       if (!e) continue;
+      const text = fitW(full, PILL_TEXT_MAX, PILL_FONT, 600);
       const w = textW(text, PILL_FONT, 600) + 18;
       const x = e.base[0];
       const y = e.topY - PILL_H * 0.75 - (e.pill ? PILL_H + 6 : 0);
@@ -738,10 +778,12 @@ export function createTourEngine(host: HTMLElement, opts: EngineOptions = {}): T
         rec.label.classList.add("ts-off");
         continue;
       }
-      const text = l.back ? `${l.label} ⇄ ${l.back}` : l.label;
       const imp = l.type === "import";
       const fs = imp ? PILL_FONT * 0.95 : PILL_FONT;
-      const w = textW(text, fs, imp ? 500 : 600, imp ? "mono" : "sans") + 16;
+      const wt = imp ? 500 : 600;
+      const fam = imp ? "mono" : "sans";
+      const text = fitW(l.back ? `${l.label} ⇄ ${l.back}` : l.label, PILL_TEXT_MAX, fs, wt, fam);
+      const w = textW(text, fs, wt, fam) + 16;
       const spot = bestSpot(l, w, PILL_H, obstacles, placed, visLinks, !v.strictLabels);
       if (v.strictLabels && spot.cost >= 1000) {
         rec.label.classList.add("ts-off");
@@ -777,7 +819,10 @@ export function createTourEngine(host: HTMLElement, opts: EngineOptions = {}): T
       if (mode !== "map") leaveDepth();
       return false;
     }
-    const anim = (o.animate ?? true) && !reduced;
+    // the same entities and links with new words (the prose arrived): redrawn in place, without
+    // the fade or the entrance, the camera kept, and a street or stack left open
+    const relabel = !!map && specShape(map.P.spec) === specShape(spec);
+    const anim = (o.animate ?? true) && !reduced && !relabel;
     if (map && mode === "map" && anim) {
       await new Promise<void>((res) => {
         fadeTween = tween(
@@ -796,27 +841,40 @@ export function createTourEngine(host: HTMLElement, opts: EngineOptions = {}): T
         await fontsOnce(); // blocks are sized from their labels: measure the real faces
         P = await buildScene(spec);
         if (destroyed) return false;
-        cache.set(spec.key, P);
+        // a plain layout (ELK failed) isn't kept: the next showing tries ELK again
+        if (P.plain) cache.delete(spec.key);
+        else cache.set(spec.key, P);
       }
     } catch (err) {
       if (token === mapToken) mapRoot.style.opacity = "";
       throw err;
     }
     if (token !== mapToken) return false;
-    const underDepth = depthToken !== depthAt && mode !== null && mode !== "map";
+    const inDepth = mode !== null && mode !== "map";
+    // a street opened meanwhile, or new words for the map under one: load it underneath, for the minimap
+    const underDepth = inDepth && (relabel || depthToken !== depthAt);
     if (!underDepth) finishTweens();
+    const refocus = relabel && mode === "map" ? focusKey : null;
     setFlowsInternal([]);
+    if (!relabel) flowSpecs = [];
     fadeTween = null;
     if (mode === "map" || mode === null) clearFocus();
-    selectedEntity = null;
+    if (!relabel) selectedEntity = null;
     map = renderMap(doc, L, P, ids);
     mapRoot.style.opacity = "";
-    if (visualsSeq === visualsAt) visuals = {};
+    if (visualsSeq === visualsAt && !relabel) visuals = {};
     applyVisuals();
     drawMinimap();
-    // a street opened meanwhile: this map loads underneath it, for the minimap
+    if (relabel) setFlowsInternal(resolveFlows(flowSpecs));
     if (underDepth) return false;
-    if (mode !== null && mode !== "map") leaveDepth();
+    if (relabel) {
+      // the blocks may have moved a little with their new sizes: keep the last focus in view, and
+      // the keyboard on the entity it was on
+      if (!userCam && lastFocus) focus(lastFocus.ids, { maxZoom: lastFocus.maxZoom, keep: true });
+      if (refocus && host.contains(doc.activeElement)) setFocus(refocus);
+      return false;
+    }
+    if (inDepth) leaveDepth();
     mode = "map";
     userCam = false;
     lastFocus = null;
@@ -842,7 +900,10 @@ export function createTourEngine(host: HTMLElement, opts: EngineOptions = {}): T
   }
 
   function enterDepth(kind: EngineMode): void {
-    if (mode === "map" || mode === null) setFlowsInternal([]);
+    if (mode === "map" || mode === null) {
+      setFlowsInternal([]);
+      flowSpecs = [];
+    }
     if (mode !== kind) clearFocus();
     mode = kind;
     svg.classList.add("ts-depth-on");
@@ -898,11 +959,12 @@ export function createTourEngine(host: HTMLElement, opts: EngineOptions = {}): T
     markStage(model);
   }
 
-  /** Blocks rise into place, lowest floor first (≤ 14 ms apart, 360 ms each). */
-  function depthEntrance(d: DrawnDepth): number {
-    if (reduced || !d.list.length) return 0;
-    const step = Math.min(14, 900 / d.list.length);
-    d.list.forEach((it, i) => {
+  /** Blocks rise into place, lowest floor first (≤ 14 ms apart, 360 ms each); `skip` stays put. */
+  function depthEntrance(d: DrawnDepth, skip?: (it: DrawnItem) => boolean): number {
+    const list = skip ? d.list.filter((it) => !skip(it)) : d.list;
+    if (reduced || !list.length) return 0;
+    const step = Math.min(14, 900 / list.length);
+    list.forEach((it, i) => {
       const lift = it.lift;
       if (!lift) return;
       const shadow = it.el.querySelector<SVGElement>(".ts-shadow");
@@ -925,7 +987,7 @@ export function createTourEngine(host: HTMLElement, opts: EngineOptions = {}): T
         i * step,
       );
     });
-    return d.list.length * step + 360;
+    return list.length * step + 360;
   }
 
   /** A ring spreading out from a stack's slab: everything above stands on it. */
@@ -986,10 +1048,17 @@ export function createTourEngine(host: HTMLElement, opts: EngineOptions = {}): T
 
     // same layout, still on screen: only classes, the packet and the camera move
     if (depth && depth.key === model.key && depth.kind === model.kind && mode === model.kind) {
+      const d = depth;
+      // a graded pick lifts the veil: then the full stack rises (spec §8)
+      const unveil = d.model.kind === "stands" && d.model.veil && model.kind === "stands" && !model.veil;
       enterDepth(model.kind);
-      applyDepthState(depth, model, DL);
-      if (model.kind === "street") streetStep(depth, model, anim, shouldFollow());
+      applyDepthState(d, model, DL);
+      // the keyboard can't stay on a block that is hidden now (a predict prompt began)
+      const focused = focusKey ? d.items.get(focusKey) : undefined;
+      if (focused && !isReadable(focused)) clearFocus();
+      if (model.kind === "street") streetStep(d, model, anim, shouldFollow());
       else markStage(model);
+      if (unveil && anim) riseUp(d);
       return;
     }
 
@@ -1042,15 +1111,20 @@ export function createTourEngine(host: HTMLElement, opts: EngineOptions = {}): T
     later(4600, () => it.el.classList.remove("ts-pulse"));
   }
 
+  /** The stack above the foundation rises, then a ring spreads up it. Nothing under reduced motion. */
+  function riseUp(d: DrawnDepth): void {
+    if (reduced) return;
+    depthEntrance(d, (it) => it.el.classList.contains("ts-l0"));
+    rippleUp(d);
+  }
+
   function rise(): void {
     const d = depth;
-    if (!d || d.kind !== "stands" || mode !== "stands") return;
-    DL.root.classList.remove("ts-veil");
+    const m = d?.model;
+    if (!d || !m || m.kind !== "stands" || mode !== "stands" || !m.veil) return;
+    applyDepthState(d, { ...m, veil: false }, DL);
     updateOverview();
-    if (!reduced) {
-      depthEntrance(d);
-      rippleUp(d);
-    }
+    riseUp(d);
   }
 
   /* ── minimap ─────────────────────────────────────────────────────────────── */
@@ -1243,7 +1317,11 @@ export function createTourEngine(host: HTMLElement, opts: EngineOptions = {}): T
     if (mode === "map") return map ? map.reading : [];
     const d = depth;
     if (!d || d.model.kind === "ripple") return [];
-    return d.model.order.map((b) => b.key);
+    // steps not reached yet and a veiled stack are skipped, as a screen reader skips them
+    return d.model.order.filter((b) => {
+      const it = d.items.get(b.key);
+      return !!it && isReadable(it);
+    }).map((b) => b.key);
   }
 
   function elementFor(key: string): SVGGElement | null {
@@ -1350,9 +1428,13 @@ export function createTourEngine(host: HTMLElement, opts: EngineOptions = {}): T
       return;
     }
     if (k === "ArrowRight" || k === "ArrowDown" || k === "ArrowLeft" || k === "ArrowUp" || k === "Home" || k === "End") {
+      // after a click on the scene ← and → stay the tour's keys (the chrome steps the tour);
+      // Tab into the scene, or ↑ ↓ Home End, and arrows move between the blocks
+      if (byPointer && !focusKey && (k === "ArrowLeft" || k === "ArrowRight")) return;
       const keys = readingKeys();
       if (!keys.length) return;
       ev.preventDefault();
+      byPointer = false;
       let i = focusKey ? keys.indexOf(focusKey) : -1;
       if (k === "Home") i = 0;
       else if (k === "End") i = keys.length - 1;
@@ -1386,6 +1468,12 @@ export function createTourEngine(host: HTMLElement, opts: EngineOptions = {}): T
     const to = ev.relatedTarget;
     if (to instanceof Node && host.contains(to)) return;
     setFocus(null);
+  }
+
+  function onFocusIn(ev: FocusEvent): void {
+    const from = ev.relatedTarget;
+    if (from instanceof Node && host.contains(from)) return; // moving inside the scene
+    if (!focusingByPointer) byPointer = false; // came in by Tab (or a script): arrows move between blocks
   }
 
   /* ── pointer: drag pans, wheel and pinch zoom, click selects ─────────────── */
@@ -1506,12 +1594,17 @@ export function createTourEngine(host: HTMLElement, opts: EngineOptions = {}): T
   function onMouseDown(ev: MouseEvent): void {
     if (ev.button !== 0) return;
     ev.preventDefault(); // no text selection while dragging; keyboard focus goes to the host instead
+    byPointer = true;
+    if (focusKey) clearFocus(); // a click ends moving between blocks by keyboard
     const a = doc.activeElement;
     if (a !== host && !(a && host.contains(a))) {
+      focusingByPointer = true;
       try {
         host.focus({ preventScroll: true });
       } catch {
         /* ignore */
+      } finally {
+        focusingByPointer = false;
       }
     }
   }
@@ -1574,6 +1667,7 @@ export function createTourEngine(host: HTMLElement, opts: EngineOptions = {}): T
   svg.addEventListener("dblclick", onDblClick);
   host.addEventListener("keydown", onKeyDown);
   host.addEventListener("focusout", onFocusOut);
+  host.addEventListener("focusin", onFocusIn);
 
   /* ── size, visibility, motion preference ─────────────────────────────────── */
 
@@ -1658,6 +1752,7 @@ export function createTourEngine(host: HTMLElement, opts: EngineOptions = {}): T
     mq?.removeEventListener?.("change", onMotionPref);
     host.removeEventListener("keydown", onKeyDown);
     host.removeEventListener("focusout", onFocusOut);
+    host.removeEventListener("focusin", onFocusIn);
     svg.removeEventListener("pointerdown", onPointerDown);
     svg.removeEventListener("pointermove", onPointerMove);
     svg.removeEventListener("pointerup", onPointerUp);
@@ -1700,7 +1795,9 @@ export function createTourEngine(host: HTMLElement, opts: EngineOptions = {}): T
       return map?.P.links.find((l) => (l.from === from && l.to === to) || (l.from === to && l.to === from))?.id ?? null;
     },
     setFlows(list: readonly FlowSpec[]) {
-      if (!destroyed) setFlowsInternal(resolveFlows(list ?? []));
+      if (destroyed) return;
+      flowSpecs = list ?? [];
+      setFlowsInternal(resolveFlows(flowSpecs));
     },
     focus,
     spotlight,

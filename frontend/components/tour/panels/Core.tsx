@@ -166,10 +166,24 @@ function ProseState({ ctx, what }: { ctx: TourCtx; what: string }) {
       </Callout>
     );
   }
+  if (ctx.textStalled) {
+    return (
+      <Callout icon={<Info className="i" aria-hidden="true" />}>
+        Still writing {what}: this is taking longer than usual. The map, the files and the questions work
+        meanwhile.{" "}
+        <button type="button" className="lnk strong" onClick={ctx.recheckText}>
+          Check again
+        </button>
+      </Callout>
+    );
+  }
   return (
     <div className="writing" role="status">
       <span className="spin" aria-hidden="true" />
-      <span>Writing {what} from the code. This takes about a minute the first time; the map works meanwhile.</span>
+      <span>
+        Writing {what} from the code. The first time takes a few minutes; the map, the files and the questions work
+        meanwhile.
+      </span>
     </div>
   );
 }
@@ -245,7 +259,9 @@ export function HomePanel({ ctx }: { ctx: TourCtx }) {
             <span>
               <span className="tt">Refresh my memory</span>
               <span className="td">
-                Review due cards, then revisit the important stages.
+                {ctx.refreshRanked
+                  ? "Review due cards, then revisit the stages, most important first."
+                  : "Review due cards, then revisit each stage."}
               </span>
             </span>
             <span className="tm">
@@ -264,11 +280,16 @@ export function HomePanel({ ctx }: { ctx: TourCtx }) {
             <span>
               <span className="tt">What changed</span>
               <span className="td">
-                {changes && changes.total
-                  ? `Since the last analysis: ${plural(changes.total, "file")} changed${changes.deleted ? `, ${fmt(changes.deleted)} deleted` : ""}.`
-                  : changes
-                    ? "Nothing changed since the last analysis."
-                    : "Needs an earlier analysis of this repo to compare with."}
+                {!changes
+                  ? "This is the first analysis of the repo, so there's nothing to compare with yet."
+                  : changes.total
+                    ? `Since the last analysis: ${[
+                        changes.total > changes.deleted ? `${plural(changes.total - changes.deleted, "file")} changed` : "",
+                        changes.deleted ? `${plural(changes.deleted, "file")} deleted` : "",
+                      ]
+                        .filter(Boolean)
+                        .join(", ")}.`
+                    : "Nothing changed since the last analysis."}
               </span>
             </span>
             <span className="tm">{changes?.steps.length ? plural(changes.steps.length, "stop") : "—"}</span>
@@ -426,7 +447,7 @@ export function LearnPanel({ ctx }: { ctx: TourCtx }) {
         ) : (
           <>
             <ProseState ctx={ctx} what="this stop" />
-            {ctx.textStatus === "pending" && <ProseSkeleton lines={3} />}
+            {ctx.textStatus === "pending" && !ctx.textStalled && <ProseSkeleton lines={3} />}
           </>
         )}
       </header>
@@ -581,7 +602,7 @@ function RecapPanel({ ctx }: { ctx: TourCtx }) {
           {chapters.map((c) => (
             <li key={c.id}>
               <span>
-                <b>{c.title}</b> <span className="muted">— {c.stops.map(ctx.stageName).join(", ")}</span>
+                <b>{c.title}</b>: <span className="muted">{c.stops.map(ctx.stageName).join(", ")}</span>
               </span>
             </li>
           ))}
@@ -625,11 +646,13 @@ function RecapPanel({ ctx }: { ctx: TourCtx }) {
 function DeckCard({ ctx, q, showWhere = true }: { ctx: TourCtx; q: DeckQuestion; showWhere?: boolean }) {
   const { view: v, progress } = ctx;
   const card = `why:${q.id}`;
+  const gradable = ctx.gradable(card);
   return (
     <QuestionCard
       text={q.text}
       hint={q.hint}
       ready={progress.ready.includes(q.id)}
+      readyMode={!gradable ? "manual" : ctx.graderOffline ? "offline" : "checked"}
       hintOpen={v.openHints.includes(q.id)}
       stageLabel={q.stage ? ctx.stageName(q.stage) : null}
       onReady={() => ctx.toggleReady(q.id)}
@@ -645,11 +668,7 @@ function DeckCard({ ctx, q, showWhere = true }: { ctx: TourCtx; q: DeckQuestion;
             }
           : undefined
       }
-      onAnswer={
-        ctx.gradable(card)
-          ? () => ctx.openAnswer(card, ctx.retHere())
-          : undefined
-      }
+      onAnswer={gradable ? () => ctx.openAnswer(card, ctx.retHere()) : undefined}
     />
   );
 }
@@ -673,14 +692,15 @@ export function RecallPanel({ ctx }: { ctx: TourCtx }) {
         <NavFooter
           nextLabel={last ? "Done" : `Next: ${ctx.stageName(model.stops[order[v.step + 1]].id)}`}
           onPrev={ctx.prev}
-          onNext={last ? () => ctx.go("home") : ctx.next}
+          onNext={ctx.next}
           prevDisabled={v.step === 0}
         />
       }
     >
       <div className="stephead">
         <span className="eyebrow">
-          Recall · {v.step + 1} of {order.length} · most important first
+          Recall · {v.step + 1} of {order.length}
+          {ctx.refreshRanked ? " · most important first" : ""}
         </span>
         <Chip token="viz-cat-3">Remind</Chip>
       </div>
@@ -699,7 +719,7 @@ export function RecallPanel({ ctx }: { ctx: TourCtx }) {
       ) : (
         <>
           <ProseState ctx={ctx} what="the reminders" />
-          {ctx.textStatus === "pending" && <ProseSkeleton lines={2} />}
+          {ctx.textStatus === "pending" && !ctx.textStalled && <ProseSkeleton lines={2} />}
         </>
       )}
       {design && (
@@ -735,8 +755,13 @@ export function RecallPanel({ ctx }: { ctx: TourCtx }) {
 
 /* ── What changed ──────────────────────────────────────────────────── */
 
-const CHANGE_LABEL: Record<string, string> = { changed: "structure", cosmetic: "style only", deleted: "deleted" };
-const CHANGE_TOKEN: Record<string, string> = { changed: "signal", cosmetic: "viz-ink-dim", deleted: "destructive" };
+const CHANGE_LABEL: Record<string, string> = { changed: "structure", cosmetic: "style only", added: "new", deleted: "deleted" };
+const CHANGE_TOKEN: Record<string, string> = {
+  changed: "signal",
+  cosmetic: "viz-ink-dim",
+  added: "success",
+  deleted: "destructive",
+};
 
 export function ChangesPanel({ ctx }: { ctx: TourCtx }) {
   const { model, view: v } = ctx;
@@ -745,8 +770,9 @@ export function ChangesPanel({ ctx }: { ctx: TourCtx }) {
   if (!changes || !step) return null;
   const structural = step.files.filter((f) => f.change === "changed").length;
   const cosmetic = step.files.filter((f) => f.change === "cosmetic").length;
+  const added = step.files.filter((f) => f.change === "added").length;
   const deleted = step.files.filter((f) => f.change === "deleted").length;
-  const kind = structural || deleted ? "Structural" : "Style only";
+  const kind = structural || added || deleted ? "Structural" : "Style only";
   const last = v.step >= changes.steps.length - 1;
   return (
     <Frame
@@ -755,7 +781,7 @@ export function ChangesPanel({ ctx }: { ctx: TourCtx }) {
         <NavFooter
           nextLabel={last ? "Done" : `Next: ${ctx.stageName(changes.steps[v.step + 1].stage)}`}
           onPrev={ctx.prev}
-          onNext={last ? () => ctx.go("home") : ctx.next}
+          onNext={ctx.next}
           prevDisabled={v.step === 0}
         />
       }
@@ -775,6 +801,7 @@ export function ChangesPanel({ ctx }: { ctx: TourCtx }) {
       <p className="lede">
         {[
           structural ? `${plural(structural, "file")} changed shape: imports, exports or structure` : "",
+          added ? `${plural(added, "file")} added` : "",
           cosmetic ? `${plural(cosmetic, "file")} changed only in style` : "",
           deleted ? `${plural(deleted, "file")} deleted` : "",
         ]
@@ -804,8 +831,8 @@ export function ChangesPanel({ ctx }: { ctx: TourCtx }) {
       </div>
       {cosmetic > 0 && (
         <p className="fine">
-          “Style only” means the file&apos;s imports, exports and structure hashes match the last analysis, so the
-          pipeline reused its earlier results.
+          “Style only” means the file&apos;s imports, exports and structure hashes match the last analysis: the code
+          inside changed, not what it connects to.
         </p>
       )}
     </Frame>
@@ -827,7 +854,7 @@ export function AskPanel({ ctx }: { ctx: TourCtx }) {
         <NavFooter
           nextLabel={last ? "Done" : `Next: ${q.steps[v.step + 1].title}`}
           onPrev={ctx.prev}
-          onNext={last ? ctx.clearQuestion : ctx.next}
+          onNext={ctx.next}
           prevDisabled={v.step === 0}
         />
       }
@@ -942,9 +969,15 @@ export function DeckPanel({ ctx }: { ctx: TourCtx }) {
         <h2>What you&apos;re likely to be asked</h2>
         <p className="muted small">
           Structure questions come from what the analysis measured: sizes and import counts are exact. Design questions
-          come from the Learn stops. Mark each one when you can answer it without looking, or answer it and have it
-          checked against the code.
+          come from the Learn stops. A question is ready once you answer it, have it checked against the code and
+          choose “Got it”. A question the grader can&apos;t check has a tick to mark it yourself.
         </p>
+        {ctx.graderOffline && (
+          <div className="banner warn" role="status">
+            <AlertTriangle aria-hidden="true" />
+            <span>The grader is offline, so each question has a tick to mark it yourself for now.</span>
+          </div>
+        )}
         <div className="readybar">
           <span className="bar">
             <i style={{ width: `${Math.round((ready / Math.max(1, deck.length)) * 100)}%` }} />
@@ -1029,6 +1062,7 @@ export function DonePanel({ ctx }: { ctx: TourCtx }) {
   const services = model.system.nodes.filter((n) => n.type === "service" || n.type === "db").length;
   const scheduled = Object.values(recall.store.cards).filter((c) => c.box < 3 && c.due != null).length;
   const nd = nextDue(recall.store);
+  const stores = model.stops.some((s) => s.kind === "Data store");
   return (
     <Frame
       header={<TourHeader ctx={ctx} />}
@@ -1050,7 +1084,9 @@ export function DonePanel({ ctx }: { ctx: TourCtx }) {
           <Trophy aria-hidden="true" />
         </span>
         <h2>You walked the whole system</h2>
-        <p className="muted small">{plural(model.stops.length, "stop")}, from the way in to the stores.</p>
+        <p className="muted small">
+          {plural(model.stops.length, "stop")}, {stores ? "from the way in to the stores" : "start to finish"}.
+        </p>
       </div>
       <div className="stats3">
         <div>
@@ -1086,7 +1122,7 @@ export function DonePanel({ ctx }: { ctx: TourCtx }) {
             </span>
             <span>
               <span className="tt">Prepare for questions</span>
-              <span className="td">{plural(model.deck.length - ready, "question")} left to mark ready.</span>
+              <span className="td">{plural(model.deck.length - ready, "question")} not ready yet.</span>
             </span>
             <span className="tm tnum">
               {ready}/{model.deck.length}
@@ -1099,7 +1135,8 @@ export function DonePanel({ ctx }: { ctx: TourCtx }) {
             <span>
               <span className="tt">Recall it tomorrow</span>
               <span className="td">
-                Five minutes, most important first. Coming back a day later is what makes it stick.
+                Five minutes{ctx.refreshRanked ? ", most important first" : ", stage by stage"}. Coming back a day later
+                is what makes it stick.
               </span>
             </span>
             <span className="tm">~5 min</span>
@@ -1288,14 +1325,33 @@ export function StatePanel({ ctx }: { ctx: TourCtx }) {
         </StateBox>
       );
       break;
-    case "nomatch":
+    case "nomatch": {
+      const example = model.examples?.find((q) => q.trim())?.trim();
       body = (
         <StateBox icon={<Search aria-hidden="true" />} title="No files matched">
           <p className="muted">
-            Nothing in the code is close to that question. Try naming a feature or a file, like “How is the repo
-            cloned?”.
+            Nothing in the code is close to that question.{" "}
+            {example
+              ? `Try naming a feature or a file, like “${example}”${/[.?!]$/.test(example) ? "" : "."}`
+              : "Try naming a feature or a file from this repo."}
           </p>
           <AskBox busy={ctx.asking} onAsk={ctx.ask} />
+        </StateBox>
+      );
+      break;
+    }
+    case "nosearch":
+      body = (
+        <StateBox icon={<Search aria-hidden="true" />} title="Code search isn't available for this analysis">
+          <p className="muted">
+            A question tour searches this analysis&apos;s code index, and that index isn&apos;t ready or can&apos;t be
+            searched right now. The Learn, Recall and Changes tours don&apos;t need it.
+          </p>
+          <div className="navrow">
+            <button type="button" className="btn primary" onClick={() => ctx.startMode("learn")}>
+              <span className="nx">Take the Learn tour</span>
+            </button>
+          </div>
         </StateBox>
       );
       break;

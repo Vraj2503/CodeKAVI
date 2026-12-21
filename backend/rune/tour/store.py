@@ -25,6 +25,7 @@ import base64
 import json
 import logging
 import threading
+import time
 import zlib
 from collections.abc import Callable
 from datetime import UTC, datetime
@@ -39,6 +40,10 @@ TOUR_KINDS = ("calls", "text")
 TOUR_TTL_SECONDS = 24 * 60 * 60  # the same as the records' Redis TTL
 _REDIS_PREFIX = "codekavi:tour:"
 _MEMORY_BYTES = 32 * 1024 * 1024  # blobs held in this process, by length
+#: The most JSON one blob may inflate to; a blob that inflates past it is refused, not decoded.
+_MAX_JSON_BYTES = 256 * 1024 * 1024
+#: After Supabase says the table is missing, ask again this much later (the migration may have run).
+TABLE_RECHECK_S = 600.0
 
 
 def encode_blob(data: dict[str, Any]) -> str:
@@ -50,8 +55,12 @@ def encode_blob(data: dict[str, Any]) -> str:
 def decode_blob(blob: str | bytes) -> dict[str, Any] | None:
     """The dict a blob holds, or None when it doesn't hold one (corrupt or foreign)."""
     try:
-        data = json.loads(zlib.decompress(base64.b64decode(blob, validate=True)))
-    except (ValueError, TypeError, zlib.error):  # binascii.Error and JSONDecodeError are ValueErrors
+        inflater = zlib.decompressobj()
+        raw = inflater.decompress(base64.b64decode(blob, validate=True), _MAX_JSON_BYTES)
+        if inflater.unconsumed_tail or not inflater.eof:  # inflates past the cap, or the stream is cut short
+            return None
+        data = json.loads(raw)
+    except (ValueError, TypeError, zlib.error, RecursionError):  # binascii.Error, JSONDecodeError: ValueErrors
         return None
     return data if isinstance(data, dict) else None
 
@@ -91,7 +100,12 @@ class TourStore:
         self._redis = redis_client
         self._supabase = supabase_client
         self._run_in_background = run_in_background
-        self._table_missing = False  # until migration 004 runs, Supabase is skipped after one try
+        self._missing_until = 0.0  # until migration 004 runs, Supabase is skipped between checks
+
+    @property
+    def _table_missing(self) -> bool:
+        """Supabase said the table is missing less than TABLE_RECHECK_S ago: skip it until then."""
+        return time.monotonic() < self._missing_until
 
     # ── Write ──
 
@@ -239,7 +253,7 @@ class TourStore:
         if _is_missing_table(error):
             with self._lock:
                 first = not self._table_missing
-                self._table_missing = True
+                self._missing_until = time.monotonic() + TABLE_RECHECK_S
             if first:
                 logger.warning(
                     f"Supabase has no {TOUR_TABLE} table yet (backend/supabase_migrations/004_tour.sql): "

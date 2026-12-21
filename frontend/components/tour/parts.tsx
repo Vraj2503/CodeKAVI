@@ -225,11 +225,19 @@ export function FlowBox({ model, stageId }: { model: TourModel; stageId: string 
   );
 }
 
-/** A deck question: tick when you can answer it, open the hint, jump to its stage, or answer it for grading. */
+/**
+ * How a deck question becomes ready (spec §10). `checked`: answered and "Got it" chosen, so
+ * the tick only shows the state. `manual`: the grader can't take this question, so the tick
+ * marks it. `offline`: the grader is down for now, so the manual tick comes back, labelled.
+ */
+export type ReadyMode = "checked" | "manual" | "offline";
+
+/** A deck question: answer it for grading (or tick it), open the hint, or jump to its stage. */
 export function QuestionCard({
   text,
   hint,
   ready,
+  readyMode,
   hintOpen,
   stageLabel,
   onReady,
@@ -240,6 +248,7 @@ export function QuestionCard({
   text: string;
   hint: string;
   ready: boolean;
+  readyMode: ReadyMode;
   hintOpen: boolean;
   stageLabel?: string | null;
   onReady: () => void;
@@ -248,17 +257,32 @@ export function QuestionCard({
   /** Present when the grader can take this question. */
   onAnswer?: () => void;
 }) {
+  const offlineLabel = "Grader offline: mark it yourself";
   return (
     <li className="q" data-ready={ready}>
-      <button type="button" className="ck" aria-pressed={ready} onClick={onReady} aria-label={ready ? "Marked ready. Unmark" : "Mark as ready"}>
-        <Check aria-hidden="true" />
-      </button>
+      {readyMode === "checked" ? (
+        <span className="ck" aria-hidden="true">
+          <Check aria-hidden="true" />
+        </span>
+      ) : (
+        <button
+          type="button"
+          className="ck"
+          aria-pressed={ready}
+          onClick={onReady}
+          title={readyMode === "offline" ? offlineLabel : undefined}
+          aria-label={ready ? "Marked ready. Unmark" : readyMode === "offline" ? offlineLabel : "Mark as ready"}
+        >
+          <Check aria-hidden="true" />
+        </button>
+      )}
       <span className="qb">
         <span className="qt">
           <RichText text={text} />
         </span>
         <span className="qm">
           {ready && <span className="tour-ready">Ready</span>}
+          {readyMode === "offline" && !ready && <span>{offlineLabel}</span>}
           {onAnswer && (
             <button type="button" className="lnk strong" onClick={onAnswer}>
               {ready ? "Answer again" : "Answer it"}

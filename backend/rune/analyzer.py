@@ -156,18 +156,77 @@ def _extract_python_imports(
             module = node.module or ""
             level = node.level or 0
             resolved = _resolve_python_module(module, repo_root, file_dir, level=level, known_files=known_files)
-            imports.append(
-                {
-                    "raw": f"{'.' * level}{module}" if module else "." * level,
-                    "resolved": resolved,
-                    "line": node.lineno,
-                    "type": "from_import",
-                    # T15: what crosses the edge. `*` names nothing in particular.
-                    **_specifiers([alias.name for alias in node.names if alias.name != "*"]),
-                }
-            )
+            raw = f"{'.' * level}{module}" if module else "." * level
+            # T15: what crosses the edge. `*` names nothing in particular.
+            names = [alias.name for alias in node.names if alias.name != "*"]
+            # `from app import crud` takes the submodule app/crud.py, and the code then calls
+            # `crud.create_user()`: without an edge to that file the call has nothing to follow.
+            submodules = _python_submodules(resolved, names, repo_root, file_dir, level, module, known_files)
+            for name, target in submodules:
+                imports.append(
+                    {
+                        "raw": f"{raw}.{name}" if module else f"{raw}{name}",
+                        "resolved": target,
+                        "line": node.lineno,
+                        "type": "from_import",
+                    }
+                )
+            taken = {name for name, _ in submodules}
+            rest = [name for name in names if name not in taken]
+            if rest or not submodules:
+                imports.append(
+                    {
+                        "raw": raw,
+                        "resolved": resolved,
+                        "line": node.lineno,
+                        "type": "from_import",
+                        **_specifiers(rest),
+                    }
+                )
 
     return imports
+
+
+def _python_submodules(
+    package: str | None,
+    names: list[str],
+    repo_root: str,
+    file_dir: str,
+    level: int,
+    module: str,
+    known_files: set[str] | None,
+) -> list[tuple[str, str]]:
+    """The names in `from <package> import a, b` that are modules of that package, with their files.
+
+    Only a package in the repo can hold them: `package` resolved to its `__init__.py`, or a bare
+    relative `from . import x` (whose folder may have no `__init__.py`). Each name is looked up
+    beside the package as `name.py` or `name/__init__.py`, so this never searches the repo.
+    """
+    if package is not None and package.rsplit("/", 1)[-1] == "__init__.py":
+        folder = package[: -len("__init__.py")]
+    elif package is None and level > 0 and not module:
+        base = file_dir
+        for _ in range(level - 1):
+            base = os.path.dirname(base)
+        folder = os.path.relpath(base, repo_root).replace("\\", "/")
+        folder = "" if folder == "." else folder + "/"
+        if folder.startswith("../"):
+            return []
+    else:
+        return []
+
+    def exists(rel: str) -> bool:
+        if known_files is not None:
+            return rel in known_files
+        return os.path.isfile(os.path.join(repo_root, rel))
+
+    found: list[tuple[str, str]] = []
+    for name in dict.fromkeys(names):
+        for candidate in (f"{folder}{name}.py", f"{folder}{name}/__init__.py"):
+            if exists(candidate):
+                found.append((name, candidate))
+                break
+    return found
 
 
 def _specifiers(names: list[str]) -> dict[str, list[str]]:

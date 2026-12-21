@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { boxOf, buildScene, specSignature } from "./layout";
+import { boxOf, buildScene, PILL_TEXT_MAX, specShape, specSignature } from "./layout";
+import { textW } from "./text";
 import { stageSpec, systemSpec } from "./specs";
 import type { StageFile, StagesData, SystemData } from "./types";
 
@@ -84,5 +85,31 @@ describe("buildScene (ELK in jsdom)", () => {
     const a = systemSpec(system, stages);
     expect(specSignature(a)).toBe(specSignature(systemSpec(system, stages)));
     expect(specSignature(a)).not.toBe(specSignature({ ...a, nodes: a.nodes.slice(1) }));
+  });
+});
+
+describe("specShape", () => {
+  it("is the same when only the words change, and changes with the entities or links", () => {
+    const a = systemSpec(system, stages);
+    const worded = { ...a, nodes: a.nodes.map((n) => ({ ...n, label: `${n.label} (with prose)`, tag: "new tag" })) };
+    expect(specSignature(worded)).not.toBe(specSignature(a));
+    expect(specShape(worded)).toBe(specShape(a));
+    expect(specShape({ ...a, edges: a.edges.slice(1) })).not.toBe(specShape(a));
+    expect(specShape({ ...a, nodes: a.nodes.slice(1) })).not.toBe(specShape(a));
+    expect(specShape(stageSpec("api", stages, system))).not.toBe(specShape(a));
+  });
+});
+
+describe("entity pills", () => {
+  it("cut a long label to the widest pill, with an ellipsis", async () => {
+    const label = "A browser tab with a name far too long to sit in one pill under a device";
+    const P = await buildScene(systemSpec({ ...system, nodes: system.nodes.map((n) => (n.id === "client" ? { ...n, label } : n)) }, stages));
+    const pill = P.byId.get("client")?.pill; // a device always gets its pill
+    expect(pill?.text.endsWith("…")).toBe(true);
+    expect(label.startsWith(pill?.text.slice(0, -1) ?? "?")).toBe(true);
+    expect(textW(pill?.text ?? "", 11, 600)).toBeLessThanOrEqual(PILL_TEXT_MAX);
+    expect(pill?.w).toBeLessThanOrEqual(PILL_TEXT_MAX + 18);
+    const plain = await buildScene(systemSpec(system, stages));
+    expect(plain.byId.get("client")?.pill?.text).toBe("Browser");
   });
 });

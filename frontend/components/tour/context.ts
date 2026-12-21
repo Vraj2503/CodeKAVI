@@ -40,10 +40,16 @@ export interface TourCtx {
   question: QuestionTour | null;
   asking: boolean;
   textStatus: TourModel["text"]["status"];
+  /** The prose is still pending after the page stopped polling for it. */
+  textStalled: boolean;
   phone: boolean;
   menuOpen: boolean;
-  /** Recall order for the refresher: stop indexes, most important first. */
+  /** The refresher's stops (indexes): the model's recall order when it has one, else tour order. */
   refresh: number[];
+  /** `refresh` is ranked most important first (the model sent a recall order). */
+  refreshRanked: boolean;
+  /** A check failed in a way that stops every check for now: the deck's manual tick comes back. */
+  graderOffline: boolean;
 
   stageName: (id: string) => string;
   go: (screen: Screen, opts?: GoOptions) => void;
@@ -61,6 +67,8 @@ export interface TourCtx {
   toast: (msg: string) => void;
   handoff: (to: "chat" | "graph" | "report", prompt?: string) => void;
   retryText: () => void;
+  /** Look for the prose again after the page stopped polling for it. */
+  recheckText: () => void;
   retryCalls: () => void;
   /** Back from a stack or an answer to where it was opened. */
   goRet: (r: Ret | null) => void;

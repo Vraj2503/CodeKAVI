@@ -106,6 +106,23 @@ export function textW(text: string, size: number, weight = 600, family: FontKind
   return w;
 }
 
+/** `text` cut to fit `maxW` px, ending in an ellipsis when it was cut. */
+export function fitW(text: string, maxW: number, size: number, weight = 600, family: FontKind = "sans"): string {
+  const s = String(text);
+  if (textW(s, size, weight, family) <= maxW) return s;
+  const chars = [...s];
+  const cut = (n: number) => `${chars.slice(0, n).join("").trimEnd()}…`;
+  // the longest prefix that still fits with its ellipsis
+  let lo = 0;
+  let hi = chars.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    if (textW(cut(mid), size, weight, family) <= maxW) lo = mid;
+    else hi = mid - 1;
+  }
+  return cut(lo);
+}
+
 /** Split after `_`, `/` and `-`, keeping the separator on the left piece: "a_b/c" → ["a_", "b/", "c"]. */
 export function splitAfterSeparators(s: string): string[] {
   const out: string[] = [];

@@ -8,7 +8,9 @@
 import { AlertTriangle, ChevronLeft, ChevronRight, Eye, Flag, HelpCircle, Info, Layers, Network, Pause, Play, Search, Workflow } from "lucide-react";
 import type { ReactNode } from "react";
 import { callText, tagText } from "@/lib/tour/engine";
-import type { CallsModel, RippleModel, StandsModel, StreetBlock, StreetModel } from "@/lib/tour/engine/types";
+import type {
+  CallsModel, CallsNode, CallsRoute, RippleModel, StandsModel, StreetBlock, StreetModel,
+} from "@/lib/tour/engine/types";
 import { fmt, ghUrl, plural } from "@/lib/tour/format";
 import { cardStatus } from "@/lib/tour/recall";
 import type { TourCtx } from "../context";
@@ -195,6 +197,13 @@ export function PickerPanel({ ctx }: { ctx: TourCtx }) {
 
 /* ── The call street ───────────────────────────────────────────────── */
 
+/** The calls a route's data draws (a capped route stops taking them at its cap). */
+function drawnCalls(r: CallsRoute): number {
+  const count = (n: CallsNode): number => 1 + (n.k ?? []).reduce((sum, kid) => sum + count(kid), 0);
+  const all = (nodes: readonly CallsNode[]) => nodes.reduce((sum, n) => sum + count(n), 0);
+  return all(r.before) + all(r.tree.k ?? []) + all(r.after);
+}
+
 const LOTS: [StreetBlock["lot"], string][] = [
   ["before", "Before the handler"],
   ["street", "The handler"],
@@ -313,7 +322,9 @@ export function StreetPanel({ ctx, street }: { ctx: TourCtx; street: StreetModel
       {r.capped && (
         <div className="banner">
           <Info aria-hidden="true" />
-          <span>This route makes more calls than a street can draw, so it stops at the first 200 blocks.</span>
+          <span>
+            Showing the first {fmt(drawnCalls(r))} of {fmt(r.total + r.errors)} calls: a street draws only so many.
+          </span>
         </div>
       )}
       {street.empty && (

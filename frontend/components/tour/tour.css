@@ -104,7 +104,9 @@
 .tour-workspace.is-phone :is(.desk-only, .minimap, .zoom) { display: none; }
 .tour-workspace.is-phone :is(.btn, .tabs button, .ibtn, .opt, .picks button, .steps button, .routes button, .file-main) { min-height: 44px; }
 .tour-workspace.is-phone .ibtn { min-width: 44px; }
-.tour-workspace.is-phone .tabs button { font-size: 11px; }
+/* Each mode keeps its label's width (equal shares clipped "Changes" and "Questions" at 390px); a narrower phone scrolls the strip. */
+.tour-workspace.is-phone .tabs { overflow-x: auto; scrollbar-width: none; }
+.tour-workspace.is-phone .tabs button { font-size: 11px; flex: 1 0 auto; padding-inline: 2px; }
 
 @media (prefers-reduced-motion: reduce) {
   .tour-workspace :is(.spin, .skel, .stages-prog li.now .s), .tour-loading .spin { animation: none; }
@@ -226,8 +228,8 @@
 :where(.tour-workspace, .tour-loading) .q { display: grid; grid-template-columns: 22px 1fr; gap: 8px; align-items: start; width: 100%; text-align: left; padding: 10px 12px; border-radius: 10px; border: 1px solid hsl(var(--border)); background: hsl(var(--background)); font-size: 13.5px; line-height: 1.5; transition: border-color .15s, background .15s; }
 :where(.tour-workspace, .tour-loading) .q:hover { border-color: hsl(var(--viz-ink-dim) / .5); }
 :where(.tour-workspace, .tour-loading) .q .ck { width: 20px; height: 20px; border-radius: 6px; border: 1.5px solid hsl(var(--viz-ink-dim) / .55); display: grid; place-items: center; color: transparent; margin-top: 1px; transition: background .15s, border-color .15s; }
-:where(.tour-workspace, .tour-loading) .q[aria-pressed="true"] { border-color: hsl(var(--viz-cat-2) / .45); background: hsl(var(--viz-cat-2) / .06); }
-:where(.tour-workspace, .tour-loading) .q[aria-pressed="true"] .ck { background: hsl(var(--viz-cat-2)); border-color: hsl(var(--viz-cat-2)); color: hsl(var(--signal-foreground)); }
+:where(.tour-workspace, .tour-loading) .q[data-ready="true"] { border-color: hsl(var(--viz-cat-2) / .45); background: hsl(var(--viz-cat-2) / .06); }
+:where(.tour-workspace, .tour-loading) .q[data-ready="true"] .ck { background: hsl(var(--viz-cat-2)); border-color: hsl(var(--viz-cat-2)); color: hsl(var(--signal-foreground)); }
 :where(.tour-workspace, .tour-loading) .q .ck svg { width: 13px; height: 13px; stroke-width: 2.5; }
 :where(.tour-workspace, .tour-loading) .q .qt code { font: 500 12px/1 var(--font-mono); padding: 1px 4px; border-radius: 4px; background: hsl(var(--muted)); }
 :where(.tour-workspace, .tour-loading) .q .qm { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 6px; font-size: 12px; color: hsl(var(--muted-foreground)); }

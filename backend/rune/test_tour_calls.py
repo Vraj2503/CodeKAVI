@@ -36,7 +36,7 @@ async def test_analysis_saves_a_call_street_with_source_lines(tmp_path, monkeypa
     calls = cache.tour.get("repo", "calls")
     assert calls and calls["v"] == 1 and calls["sha"] == "abc123"
     files = {file["p"]: file for file in calls["files"]}
-    assert files["app.py"]["n"] == 9
+    assert files["app.py"]["n"] == 8  # eight lines; the last newline doesn't start a ninth
     route = calls["routes"][0]
     assert route["r"] == "GET /items"
     child = route["tree"]["k"][0]
@@ -200,3 +200,125 @@ def remote():
     assert children["recover"]["t"] == "error"
     assert children["notify"]["t"] == "thread"
     assert children["bind"]["t"] == "later"
+
+
+def _calls_for(root: Path, sources: dict[str, str]) -> dict:
+    for path, source in sources.items():
+        target = root / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(source, encoding="utf-8")
+    files = traverse_repo(str(root)).files
+    deps = analyze_dependencies(str(root), files)
+    symbols: dict[str, list[dict]] = {}
+    lines: dict[str, int] = {}
+    classify_files(str(root), files, deps, symbols_out=symbols, lines_out=lines)
+    return build_calls(symbols, deps.adjacency, lines, sha=None)
+
+
+def _street(calls: dict, key: str) -> list[str]:
+    """The street's blocks depth first, as `file.py::name`."""
+    route = next(r for r in calls["routes"] if r["r"] == key)
+    out: list[str] = []
+
+    def walk(node: dict) -> None:
+        for kid in node.get("k", []):
+            sym = calls["syms"][kid["s"]]
+            out.append(f"{calls['files'][sym['f']]['p'].rsplit('/', 1)[-1]}::{sym['n']}")
+            walk(kid)
+
+    walk(route["tree"])
+    return out
+
+
+# The layout of fastapi/full-stack-fastapi-template, where the live check found
+# 12 of 23 streets empty and signup tracing into the wrong create_user.
+FASTAPI_TEMPLATE = {
+    "backend/app/__init__.py": "",
+    "backend/app/crud.py": (
+        "def create_user(*, session, user_create):\n    return user_create\n\n\n"
+        "def get_user_by_email(*, session, email):\n    return None\n\n\n"
+        "def authenticate(*, session, email, password):\n    return get_user_by_email(session=session, email=email)\n"
+    ),
+    "backend/app/core/__init__.py": "",
+    "backend/app/core/security.py": "def create_access_token(subject):\n    return str(subject)\n",
+    "backend/app/api/__init__.py": "",
+    "backend/app/api/routes/__init__.py": "",
+    "backend/app/api/routes/users.py": (
+        "from fastapi import APIRouter, Depends\n"
+        "from app import crud\n\n"
+        'router = APIRouter(prefix="/users", tags=["users"])\n\n\n'
+        '@router.post("/", dependencies=[Depends(lambda: None)])\n'
+        "def create_user(*, session, user_in):\n"
+        "    return crud.create_user(session=session, user_create=user_in)\n\n\n"
+        '@router.post("/signup")\n'
+        "def register_user(session, user_in):\n"
+        "    if crud.get_user_by_email(session=session, email=user_in.email):\n"
+        "        raise ValueError\n"
+        "    return crud.create_user(session=session, user_create=user_in)\n"
+    ),
+    "backend/app/api/routes/items.py": (
+        "from fastapi import APIRouter\n\n"
+        "router = APIRouter(\n"
+        '    prefix="/items",\n'
+        '    tags=["items"],\n'
+        ")\n\n\n"
+        '@router.post("/")\n'
+        "def create_item(item_in):\n"
+        "    return item_in\n"
+    ),
+    "backend/app/api/routes/login.py": (
+        "from fastapi import APIRouter\n"
+        "from app import crud\n"
+        "from app.core import security\n\n"
+        'router = APIRouter(tags=["login"])\n\n\n'
+        '@router.post("/login/access-token")\n'
+        "def login_access_token(session, form):\n"
+        "    user = crud.authenticate(session=session, email=form.username, password=form.password)\n"
+        "    return security.create_access_token(user.id)\n"
+    ),
+}
+
+
+def test_calls_through_an_imported_module_reach_its_functions(tmp_path):
+    calls = _calls_for(tmp_path, FASTAPI_TEMPLATE)
+
+    assert _street(calls, "POST /login/access-token") == [
+        "crud.py::authenticate",
+        "security.py::create_access_token",
+    ]
+    # `crud.create_user()` is crud's, not the users router's own `create_user` handler.
+    assert _street(calls, "POST /users/signup") == ["crud.py::get_user_by_email", "crud.py::create_user"]
+    assert not calls["gaps"]
+
+
+def test_route_keys_carry_the_router_prefix_and_stay_unique(tmp_path):
+    calls = _calls_for(tmp_path, FASTAPI_TEMPLATE)
+    assert {r["r"] for r in calls["routes"]} == {
+        "POST /users/",
+        "POST /users/signup",
+        "POST /items/",
+        "POST /login/access-token",
+    }
+
+    two_apps = {
+        "shop/api.py": 'from fastapi import APIRouter\n\nrouter = APIRouter()\n\n\n@router.get("/")\ndef shop():\n    return 1\n',
+        "blog/api.py": 'from fastapi import APIRouter\n\nrouter = APIRouter()\n\n\n@router.get("/")\ndef blog():\n    return 1\n',
+        "blog/feed.py": 'from fastapi import APIRouter\n\nrouter = APIRouter()\n\n\n@router.get("/feed")\ndef feed():\n    return 1\n',
+    }
+    keys = sorted(r["r"] for r in _calls_for(tmp_path / "two", two_apps)["routes"])
+    assert keys == ["GET / (blog/api.py)", "GET / (shop/api.py)", "GET /feed"]
+
+
+def test_a_builtin_called_bare_is_not_a_gap(tmp_path):
+    calls = _calls_for(
+        tmp_path,
+        {
+            "app.py": (
+                "from fastapi import APIRouter\n\nrouter = APIRouter()\n\n\n"
+                '@router.get("/sorted")\ndef ordered(items):\n    return sorted(items)\n'
+            ),
+            "box.py": "class Box:\n    def sorted(self):\n        return []\n",
+        },
+    )
+    assert calls["routes"][0]["r"] == "GET /sorted"
+    assert not calls["gaps"]

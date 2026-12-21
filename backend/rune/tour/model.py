@@ -27,7 +27,9 @@ from rune.fact_store import file_description, top_symbols
 from rune.graph import choose_modules, detect_cycles
 from rune.graph_assembler import compute_flags
 
-MODEL_VERSION = 1
+#: Bump when the stages a record yields change: prose written for the old stages is then rewritten
+#: (tour/text.py ``usable``). 2: build files left out, kinds from roles, real line counts.
+MODEL_VERSION = 2
 
 #: Stages drawn on the map; the smallest of any more merge into "Other code".
 MAX_STAGES = 11
@@ -80,7 +82,7 @@ _CONFIG_NAME = re.compile(
 _APP_ENTRY = re.compile(r"(?:^|/)(?:main|index|App|app)\.(?:[cm]?[jt]sx?|vue|svelte)$|(?:^|/)index\.html$")
 _REPO_FILE = re.compile(r"(?:^|/)(?:\.[^/]+|LICENSE[^/]*|CHANGELOG[^/]*|README[^/]*|CODEOWNERS|SECURITY[^/]*)$")
 _SCRIPT_DIR = re.compile(r"(?:^|/)(?:scripts?|bin|tools)/")
-_CHANGE = {"STRUCTURAL": "changed", "COSMETIC": "cosmetic", "DELETED": "deleted"}
+_CHANGE = {"STRUCTURAL": "changed", "COSMETIC": "cosmetic", "ADDED": "added", "DELETED": "deleted"}
 
 
 @dataclass
@@ -88,11 +90,19 @@ class _Stage:
     id: str
     module: str
     files: list[str] = field(default_factory=list)
-    kind: str = "process"
+    kind: str = ""
     label: str = ""
     weight: float = 0.0
     routes: int = 0
     frontend: bool = False
+
+
+def in_stages(path: str, role: str | None) -> bool:
+    """Files the stages hold: what the views show, less build files and repo config (Dockerfile,
+    package.json, *.config.ts, YAML, dotfiles). Those are counted in the orphans breakdown instead."""
+    if not shown_in_views(path, role):
+        return False
+    return role != "build" and not _CONFIG_NAME.search(path) and not _REPO_FILE.search(path)
 
 
 def _slug(text: str, taken: set[str]) -> str:
@@ -420,7 +430,7 @@ def build_stops(
     stops: list[dict] = []
     revealed: set[str] = set()
     for i, s in enumerate(ranked):
-        reveals = [] if i else ["client"]
+        reveals = ["client"] if i == 0 and nxt.get("client") else []
         reveals += [s.id] + [sid for sid in services.get(s.id, []) if sid not in revealed]
         revealed.update(reveals)
         stops.append(
@@ -612,7 +622,8 @@ def build_deck(
     # Cycles, shortest first.
     cycles = sorted(detect_cycles(dep_data).get("cycles") or [], key=lambda c: (len(c), c))
     for cycle in [c for c in cycles if all(p in stage_of for p in c)][:PER_GROUP]:
-        loop = [*list(cycle), cycle[0]]
+        ring = list(cycle[:-1]) if len(cycle) > 1 and cycle[0] == cycle[-1] else list(cycle)
+        loop = [*ring, ring[0]]
         hops = list(itertools.pairwise(loop))
         deck.append(
             {
@@ -705,7 +716,7 @@ def build_changes(change_map: dict[str, str] | None, stage_of: dict[str, str], s
                 "other",
             )
         by_stage[stage].append({"path": path, "change": label})
-    order = [s["id"] for s in stops] + ["other"]
+    order = list(dict.fromkeys([*(s["id"] for s in stops), "other"]))
     steps = [{"stage": sid, "files": by_stage[sid]} for sid in order if by_stage.get(sid)]
     return {"total": sum(len(s["files"]) for s in steps), "deleted": deleted, "steps": steps}
 
@@ -743,9 +754,10 @@ def build_model(
     edges = [e for e in dep_data.get("edges") or [] if e.get("source") and e.get("target")]
     flags = compute_flags(profile_list, dep_data)
 
-    shown = [p for p, prof in profiles.items() if shown_in_views(p, prof.get("role"))]
+    shown = [p for p, prof in profiles.items() if in_stages(p, prof.get("role"))]
     routes_of = {p: list((facts.get(p) or {}).get("routes") or []) for p in shown}
-    lines = {p: int((facts.get(p) or {}).get("lines") or profiles[p].get("loc") or 0) for p in profiles}
+    # Editor lines (FileProfile.lines); profiles from before pipeline 8 only have loc, code lines.
+    lines = {p: int(profiles[p].get("lines") or profiles[p].get("loc") or 0) for p in profiles}
 
     stages, stage_of = build_stages(profiles, shown, routes_of, edges, grouping)
     nodes, sys_edges, services = build_system(stages, stage_of, edges, dep_data.get("file_imports") or {})
@@ -775,6 +787,7 @@ def build_model(
         "groups": GROUP_NOTES,
         "orphans": orphans,
         "changes": build_changes(record.get("last_change_map"), stage_of, stops),
+        "recallOrder": [s.id for s in sorted(stages, key=lambda s: (-s.weight, s.id))],
     }
     model["key"] = model_key(model)
     return model

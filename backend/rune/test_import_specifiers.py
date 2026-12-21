@@ -33,6 +33,40 @@ def test_a_python_from_import_names_what_it_takes(tmp_path):
     assert star_edges and all("specifiers" not in e for e in star_edges)  # `*` and plain imports name nothing
 
 
+def test_a_python_from_import_of_a_module_links_the_module_file(tmp_path):
+    # `from app import crud` then `crud.create_user()`: the call needs the edge to app/crud.py.
+    graph = _graph(
+        tmp_path,
+        {
+            "backend/app/__init__.py": "VERSION = 1\n",
+            "backend/app/crud.py": "def create_user():\n    return 1\n",
+            "backend/app/core/__init__.py": "settings = 1\n",
+            "backend/app/core/security.py": "def hash_password(p):\n    return p\n",
+            "backend/app/models.py": "class User:\n    pass\n",
+            "backend/app/api/helpers.py": "X = 1\n",
+            "backend/app/api/users.py": (
+                "from app import crud\n"
+                "from app.core import security, settings\n"
+                "from app.models import User\n"
+                "from . import helpers\n"
+            ),
+        },
+    )
+    source = "backend/app/api/users.py"
+    targets = {e["target"] for e in graph.edges if e["source"] == source}
+
+    assert targets == {
+        "backend/app/crud.py",
+        "backend/app/core/security.py",
+        "backend/app/core/__init__.py",
+        "backend/app/models.py",
+        "backend/app/api/helpers.py",
+    }
+    # The package still takes the names it defines; a package whose names are all modules isn't linked.
+    assert _edge(graph, source, "backend/app/core/__init__.py")["specifiers"] == ["settings"]
+    assert "specifiers" not in _edge(graph, source, "backend/app/crud.py")
+
+
 def test_a_js_import_names_its_default_named_and_namespace_bindings(tmp_path):
     graph = _graph(
         tmp_path,

@@ -35,6 +35,7 @@ MIN_ANSWER = 15  # characters; shorter answers get "too_short" and no model call
 MAX_ANSWER = 4000  # characters sent to the model; the route should refuse longer answers first
 MAX_CITES, PAD, MAX_LINES = 4, 3, 60  # cites read, lines around each, lines per cite
 WHOLE_FILE_LINES = 40  # a cite without a line: the file's opening (docstring, imports)
+EVIDENCE_LINE_CHARS = 300  # of one evidence line: a minified line would fill the prompt
 MAX_TOKENS = 900
 CALL_TIMEOUT_S = 20.0  # one model call
 DEADLINE_S = 40.0  # every model call of one grading, inside the page's 45 s request deadline
@@ -141,7 +142,14 @@ async def _grade_with(
             raise TimeoutError(f"grading deadline of {DEADLINE_S:.0f} s reached")
         content, used = await asyncio.wait_for(
             provider.generate_with_usage(
-                SYSTEM_PROMPT, ask, temperature=0, max_tokens=MAX_TOKENS, json_mode=True, user_id=user_id
+                SYSTEM_PROMPT,
+                ask,
+                temperature=0,
+                max_tokens=MAX_TOKENS,
+                json_mode=True,
+                user_id=user_id,
+                retry_rate_limit=False,  # Gemini at once, not after Groq's backoff
+                reasoning_effort="low",
             ),
             timeout=min(CALL_TIMEOUT_S, remaining),
         )
@@ -180,7 +188,7 @@ async def build_evidence(cites: list[dict] | None, read: Reader) -> list[dict[st
     for file, file_spans in spans.items():  # files in the order they were first cited
         lines = sources[file]
         for a, b in _merge(file_spans):
-            text = "\n".join(f"{file}:{n}| {lines[n - 1]}" for n in range(a, b + 1))
+            text = "\n".join(f"{file}:{n}| {lines[n - 1][:EVIDENCE_LINE_CHARS]}" for n in range(a, b + 1))
             evidence.append({"file": file, "start": a, "end": b, "text": text})
     return evidence
 

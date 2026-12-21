@@ -59,7 +59,9 @@ ANALYSIS_VERSION = "3"
 #   5: T16, per-file facts (purpose line, symbols with their complexity) written to the fact store
 #   6: T14/T15, import edges carry the names they import (specifiers)
 #   7: Tour call traces built from the analysis's parsed symbols and imports
-PIPELINE_VERSION = 7
+#   8: `from pkg import module` links pkg/module.py; a Python receiver call never binds to the
+#      caller file's own function; routes carry their router's prefix; profiles carry real line counts
+PIPELINE_VERSION = 8
 
 # Writes to one repo's record are serialized by a lock picked from this pool
 # (striped by repo_id, so the pool stays fixed-size however many repos pass

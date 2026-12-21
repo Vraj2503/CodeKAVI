@@ -429,6 +429,68 @@ def _decorators(node: Any, grammar: str) -> list[str]:
     return found
 
 
+#: `router = APIRouter(prefix="/users")` (FastAPI) or `bp = Blueprint(..., url_prefix="/auth")`
+#: (Flask): every route on that router is served under the prefix.
+_ROUTER_ASSIGNMENT = re.compile(
+    rb"^[ \t]*(\w+)[ \t]*(?::[^=\n]*)?=[ \t]*(?:[\w.]+\.)?(APIRouter|Blueprint)[ \t]*\(", re.MULTILINE
+)
+_ROUTER_PREFIX_ARGUMENT = {
+    b"APIRouter": re.compile(rb"""\bprefix\s*=\s*(["'])([^"'\n]*)\1"""),
+    b"Blueprint": re.compile(rb"""\burl_prefix\s*=\s*(["'])([^"'\n]*)\1"""),
+}
+#: The router a route decorator belongs to: `@router.get(` → router.
+_ROUTE_OWNER = re.compile(r"@(\w+)\.(?:get|post|put|patch|delete|head|options)\s*\(", re.IGNORECASE)
+
+
+def _call_arguments(source: bytes, start: int, limit: int = 4_000) -> bytes:
+    """A call's argument text, from just past its `(` to the matching `)` (at most `limit` bytes)."""
+    depth, quote, index = 1, 0, start
+    end = min(len(source), start + limit)
+    while index < end:
+        char = source[index]
+        if quote:
+            if char == 0x5C:  # a backslash escapes the next character
+                index += 1
+            elif char == quote:
+                quote = 0
+        elif char in (0x22, 0x27):  # " '
+            quote = char
+        elif char in (0x28, 0x5B, 0x7B):  # ( [ {
+            depth += 1
+        elif char in (0x29, 0x5D, 0x7D):  # ) ] }
+            depth -= 1
+            if depth == 0:
+                return source[start:index]
+        index += 1
+    return source[start:end]
+
+
+def _router_prefixes(source: bytes) -> dict[str, str]:
+    """Router variable -> the prefix its routes are served under, for routers made in this file."""
+    prefixes: dict[str, str] = {}
+    for match in _ROUTER_ASSIGNMENT.finditer(source):
+        found = _ROUTER_PREFIX_ARGUMENT[match.group(2)].search(_call_arguments(source, match.end()))
+        if found and found.group(2):
+            prefixes[match.group(1).decode("utf-8", "ignore")] = found.group(2).decode("utf-8", "ignore")
+    return prefixes
+
+
+def _attach_route_prefixes(records: list[dict[str, Any]], source: bytes) -> None:
+    """Give each route handler on a prefixed router `route_prefix`, so `GET /` on the users
+    router reads `GET /users/` the way FastAPI serves it, not the same as the items router's."""
+    if b"APIRouter" not in source and b"Blueprint" not in source:
+        return
+    prefixes = _router_prefixes(source)
+    if not prefixes:
+        return
+    for record in records:
+        for decorator in record["decorators"]:
+            owner = _ROUTE_OWNER.match(decorator)
+            if owner and owner.group(1) in prefixes:
+                record["route_prefix"] = prefixes[owner.group(1)]
+                break
+
+
 def _innermost(spans: list[tuple[int, int, dict[str, Any]]], positions: list[int]) -> list[dict[str, Any] | None]:
     """For each position (ascending), the record of the innermost span holding it, or None.
 
@@ -850,6 +912,9 @@ def _extract_symbols(
         if kind == "class":
             record["bases"] = _class_bases(node, grammar)
         records[node.id] = record
+
+    if grammar == "python" and source is not None:
+        _attach_route_prefixes(list(records.values()), source)
 
     # Each call and each branch belongs to the innermost named symbol around it. Symbol
     # spans nest, so one sweep over sorted spans finds it; this replaced a walk up the

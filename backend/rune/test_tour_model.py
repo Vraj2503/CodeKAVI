@@ -21,10 +21,18 @@ TEST = "tests/test_items.py"
 DOC = "docs/guide.md"
 SCRIPT = "scripts/run.py"
 SVCS = [f"backend/app/services/svc_{i}.py" for i in range(11)]
+DOCKERFILE = "backend/Dockerfile"
+PACKAGE = "frontend/package.json"
+NEXT_CONFIG = "frontend/next.config.ts"
+BUILD_FILES = [DOCKERFILE, PACKAGE, NEXT_CONFIG]
 
 
-def _profile(path: str, role: str = "core_module", importance: float = 1.0, loc: int = 40) -> dict:
+def _profile(
+    path: str, role: str = "core_module", importance: float = 1.0, loc: int = 40, lines: int | None = None
+) -> dict:
+    extra = {} if lines is None else {"lines": lines}  # profiles from before pipeline 8 have loc only
     return {
+        **extra,
         "path": path,
         "role": role,
         "importance_score": importance,
@@ -41,9 +49,22 @@ def _edge(source: str, target: str, *names: str, line: int = 1) -> dict:
 
 def _record(**extra) -> dict:
     paths = [ROUTES, MAIN, UTILS, MODELS, BILLING, CYCLE_A, CYCLE_B, LEGACY, PAGE, BUTTON, API_TS, TEST, DOC, SCRIPT]
-    paths += SVCS
-    roles = {MAIN: "entry_point", ROUTES: "router", MODELS: "data", TEST: "test", DOC: "documentation"}
-    profiles = [_profile(p, roles.get(p, "core_module"), 5.0 if p in (ROUTES, UTILS) else 1.0) for p in paths]
+    paths += SVCS + BUILD_FILES
+    roles = {
+        MAIN: "entry_point",
+        ROUTES: "router",
+        MODELS: "data",
+        TEST: "test",
+        DOC: "documentation",
+        DOCKERFILE: "build",
+        PACKAGE: "config",
+        NEXT_CONFIG: "config",
+    }
+    lines = {UTILS: 120, BILLING: LARGE_FILE_LINES + 10}
+    profiles = [
+        _profile(p, roles.get(p, "core_module"), 5.0 if p in (ROUTES, UTILS) else 1.0, lines=lines.get(p))
+        for p in paths
+    ]
     edges = [
         _edge(MAIN, ROUTES, "router"),
         _edge(ROUTES, BILLING, "charge", line=3),
@@ -98,8 +119,8 @@ def _facts() -> dict:
             "symbols": [sym("list_items", 10, 7)],
         },
         MAIN: {"purpose": "App entry.", "symbols": [sym("create_app", 5)]},
-        UTILS: {"purpose": "Shared helpers.", "symbols": [sym("helper", 3)], "lines": 120},
-        BILLING: {"purpose": "Charges customers.", "symbols": [sym("charge", 20, 9)], "lines": LARGE_FILE_LINES + 10},
+        UTILS: {"purpose": "Shared helpers.", "symbols": [sym("helper", 3)]},
+        BILLING: {"purpose": "Charges customers.", "symbols": [sym("charge", 20, 9)]},
         MODELS: {"purpose": "Database models.", "symbols": [sym("Item", 1)]},
     }
     return facts
@@ -119,6 +140,34 @@ def test_stages_fit_the_map_and_hide_tests_and_docs(model):
     listed = {f["path"] for d in model["stages"].values() for f in d["files"]}
     assert TEST not in listed and DOC not in listed
     assert ROUTES in listed and PAGE in listed
+
+
+def test_an_orm_import_draws_a_database():
+    record = _record()
+    record["dep_data"]["file_imports"][MODELS] = [{"module": "sqlmodel", "raw": "from sqlmodel import Field"}]
+    model = build_model(record, "repo1", _facts())
+    db = next(n for n in model["system"]["nodes"] if n.get("label") == "SQL database")
+    assert db["type"] == "db"
+    assert any(e["target"] == db["id"] and e["type"] == "db" for e in model["system"]["edges"])
+
+
+def test_build_and_config_files_stay_out_of_the_stages(model):
+    assert not set(BUILD_FILES) & set(model["stageOf"])
+    counts = {o["label"]: o["count"] for o in model["orphans"]}
+    assert counts["config & build"] == len(BUILD_FILES)
+
+
+def test_folder_stages_take_their_kind_from_their_files_roles(model):
+    data_stage = model["stageOf"][MODELS]
+    node = next(n for n in model["system"]["nodes"] if n["id"] == data_stage)
+    assert node["type"] == "db"
+    assert next(s for s in model["stops"] if s["id"] == data_stage)["chapter"] == "data"
+
+
+def test_stage_files_carry_editor_lines_and_fall_back_to_loc(model):
+    files = {f["path"]: f for d in model["stages"].values() for f in d["files"]}
+    assert files[BILLING]["lines"] == LARGE_FILE_LINES + 10
+    assert files[LEGACY]["lines"] == 40  # no lines on the profile: its loc
 
 
 def test_route_stage_is_an_entry_called_by_the_client(model):
@@ -170,6 +219,8 @@ def test_deck_asks_what_the_analysis_measured(model):
     assert any("utils.py" in q["text"] for q in by_group["hub"])
     assert any("billing.py" in q["text"] and f"{LARGE_FILE_LINES + 10:,}" in q["text"] for q in by_group["large"])
     assert by_group["cycle"][0]["cites"] and all(c["file"] in (CYCLE_A, CYCLE_B) for c in by_group["cycle"][0]["cites"])
+    assert by_group["cycle"][0]["text"].count("→") == 2  # a → b → a, closed once
+    assert len(by_group["cycle"][0]["cites"]) == 2
     assert by_group["entry"][0]["text"].startswith("A request to `GET /items`")
     for q in model["deck"]:
         assert len(q["cites"]) <= 4
@@ -180,6 +231,23 @@ def test_orphans_are_sorted_into_reasons(model):
     counts = {o["label"]: o["count"] for o in model["orphans"]}
     assert counts["tests"] == 1 and counts["docs"] == 1 and counts["scripts"] == 1
     assert LEGACY in next(o for o in model["orphans"] if o["label"] == "unexplained")["examples"]
+
+
+def test_recall_order_puts_the_heaviest_stage_first(model):
+    stops = [s["id"] for s in model["stops"] if s["id"] != "recap"]
+    assert sorted(model["recallOrder"]) == sorted(stops)
+    assert model["recallOrder"][0] == model["stageOf"][BILLING]  # 14 service files outweigh the rest
+
+
+def test_without_routes_or_a_frontend_there_is_no_client():
+    a, b = "lib/core.py", "lib/helpers.py"
+    record = {
+        "file_profiles": [_profile(a), _profile(b)],
+        "dep_data": {"edges": [_edge(a, b, "helper")], "adjacency": {a: [b]}},
+    }
+    model = build_model(record, "x", {})
+    assert "client" not in {n["id"] for n in model["system"]["nodes"]}
+    assert all("client" not in s["reveals"] for s in model["stops"])
 
 
 def test_entry_questions_cite_handlers_from_call_traces():
@@ -203,6 +271,23 @@ def test_changes_group_by_stage_and_place_deleted_files_by_folder():
     route_step = next(s for s in changes["steps"] if s["stage"] == model["stageOf"][ROUTES])
     assert {f["path"] for f in route_step["files"]} == {ROUTES, "backend/app/routes/old.py"}
     assert build_model(_record(), "repo1", _facts())["changes"] is None
+
+
+def test_a_new_file_is_listed_as_added():
+    model = build_model(_record(last_change_map={BILLING: "ADDED", UTILS: "NONE"}), "repo1", _facts())
+    assert model["changes"]["total"] == 1 and model["changes"]["deleted"] == 0
+    assert [f for s in model["changes"]["steps"] for f in s["files"]] == [{"path": BILLING, "change": "added"}]
+
+
+def test_a_stage_called_other_is_listed_once_in_the_changes():
+    grouping = {"api": {"label": "API", "kind": "entry", "files": [ROUTES, MAIN]}}
+    record = _record(last_change_map={LEGACY: "STRUCTURAL", "gone/old.py": "DELETED"})
+    model = build_model(record, "repo1", _facts(), grouping=grouping)
+    assert model["stageOf"][LEGACY] == "other"  # nothing imports it, so the grouping can't place it
+    steps = [s["stage"] for s in model["changes"]["steps"]]
+    assert steps.count("other") == 1
+    other = next(s for s in model["changes"]["steps"] if s["stage"] == "other")
+    assert {f["path"] for f in other["files"]} == {LEGACY, "gone/old.py"}
 
 
 def test_a_grouping_replaces_the_folder_map_and_places_what_it_left_out():

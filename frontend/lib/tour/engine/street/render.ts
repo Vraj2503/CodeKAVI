@@ -5,10 +5,10 @@
  */
 import { clearEl, svgEl, svgText } from "../dom";
 import { bboxOf, iso, r2, roundLine, roundPoly, UNIT, unionBox } from "../geometry";
-import { catSlot, PILL_FONT } from "../layout";
+import { catSlot, PILL_FONT, PILL_TEXT_MAX } from "../layout";
 import { fsClass, pillParts, url, type DefIds } from "../render";
-import { textW } from "../text";
-import type { Box, CallsModel, DepthModel, Pt, RippleTower, StreetBlock, StreetItem } from "../types";
+import { fitW, textW } from "../text";
+import type { Box, CallsModel, DepthModel, Pt, RippleTower, StreetBlock, StreetItem, StreetStub } from "../types";
 import { BH, DEPTH, LH, STEP, callText, tagText } from "./model";
 
 /** A box in plan space, projected: corners, faces and its plan extent. */
@@ -71,9 +71,10 @@ export function packetSpot(b: StreetBlock): Pt {
 }
 
 /** What a stub says. */
-export function stubText(kind: "gap" | "more" | "deep", count: number, long = false): string {
+export function stubText(kind: StreetStub["stub"], count: number, long = false): string {
   if (kind === "gap") return long ? `${count} call${count === 1 ? "" : "s"} not followed` : `${count} not followed`;
   if (kind === "more") return long ? `+${count} more beyond this floor` : `+${count} more`;
+  if (kind === "rest") return long ? `+${count} more stand on this, not drawn` : `+${count} more`;
   return `+${count} deeper`;
 }
 
@@ -290,10 +291,23 @@ export function depthPill(doc: Document, L: DepthLayers, d: DrawnDepth, key: str
     const caller = !!b && !b.stub && b.visibleKids.length > 0;
     at = iso(caller && b ? b.x0 + STEP / 2 : (g.x0 + g.x1) / 2, DEPTH * 0.55, g.z0 + g.h + (d.kind === "street" ? 30 : 26));
   }
-  const w = textW(text, PILL_FONT, 600, "mono") + 18;
+  // the pill shows at most PILL_TEXT_MAX px; the block's aria-label carries the whole text
+  const shown = fitW(text, PILL_TEXT_MAX, PILL_FONT, 600, "mono");
+  const w = textW(shown, PILL_FONT, 600, "mono") + 18;
   const el = svgEl(doc, "g", { class: `ts-pill ts-tone-import ${fsClass(PILL_FONT)} ${cls}`, transform: `translate(${r2(at[0])} ${r2(at[1])})`, "aria-hidden": "true" }, L.pills);
-  pillParts(doc, el, w, text);
+  pillParts(doc, el, w, shown);
   return el;
+}
+
+/** Hidden from screen readers too: a step not reached yet, or a stack still veiled. */
+function setHidden(el: Element, hidden: boolean): void {
+  if (hidden) el.setAttribute("aria-hidden", "true");
+  else el.removeAttribute("aria-hidden");
+}
+
+/** True when an item is drawn for screen readers (not ahead in predict mode, not under a veil). */
+export function isReadable(it: DrawnItem): boolean {
+  return it.el.getAttribute("aria-hidden") !== "true";
 }
 
 /** Per-step classes: current, seen, hidden ahead (predict), outlined, selected, veiled. */
@@ -305,16 +319,25 @@ export function applyDepthState(d: DrawnDepth, model: DepthModel, L: DepthLayers
       const block = !it.isStub;
       const ahead = model.reveal && k > model.maxSeen;
       const cur = block && k === model.step;
+      const hlt = block && model.highlight != null && it.sym === model.highlight;
       it.el.classList.toggle("ts-cur", cur);
       it.el.classList.toggle("ts-seen", block && k >= 0 && k < model.step);
       it.el.classList.toggle("ts-ahead", ahead);
-      it.el.classList.toggle("ts-hlt", block && model.highlight != null && it.sym === model.highlight);
-      it.el.setAttribute("aria-label", ahead ? "Hidden step" : it.aria);
+      it.el.classList.toggle("ts-hlt", hlt);
+      // a step not reached in predict mode is faded and nameless: a screen reader skips it too
+      it.el.setAttribute("aria-label", ahead ? "Hidden step" : hlt ? `${it.aria}, highlighted` : it.aria);
+      setHidden(it.el, ahead);
       if (cur) it.el.setAttribute("aria-current", "step");
       else it.el.removeAttribute("aria-current");
     }
   } else if (model.kind === "stands") {
-    for (const it of d.list) it.el.classList.toggle("ts-cur", !it.isStub && it.key === model.selected);
+    for (const it of d.list) {
+      const sel = !it.isStub && it.key === model.selected;
+      it.el.classList.toggle("ts-cur", sel);
+      if (!it.isStub) it.el.setAttribute("aria-pressed", String(sel));
+      // under the veil only the foundation shows (the answer is the stack above it)
+      setHidden(it.el, model.veil && !it.el.classList.contains("ts-l0"));
+    }
     L.root.classList.toggle("ts-veil", model.veil);
   }
 }

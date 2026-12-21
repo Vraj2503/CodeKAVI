@@ -4,7 +4,14 @@ import logging
 
 import pytest
 
-from rune.tour.recall_store import MAX_CARDS, MAX_STORE_BYTES, RECALL_TABLE, RecallStore, recall_store_problem
+from rune.tour.recall_store import (
+    MAX_CARDS,
+    MAX_STORE_BYTES,
+    RECALL_TABLE,
+    TABLE_RECHECK_S,
+    RecallStore,
+    recall_store_problem,
+)
 
 USER, OTHER = "user-a", "user-b"
 KEY = "octo/demo"
@@ -161,6 +168,18 @@ def test_a_missing_table_says_persist_false_logs_once_and_stops_asking(caplog):
 
     assert supabase.ops == ["select"]  # then skipped
     assert caplog.text.count("004_tour.sql") == 1
+
+
+def test_a_missing_table_is_asked_about_again_later():
+    supabase = FakeSupabase(fail_with="{'code': '42P01', 'message': 'relation \"tour_recall\" does not exist'}")
+    store = _store(supabase)
+    store.get(USER, KEY)
+    store.get(USER, KEY)
+    assert supabase.ops == ["select"]
+
+    store._missing_until -= TABLE_RECHECK_S  # ten minutes on: the migration may have run since
+    store.get(USER, KEY)
+    assert supabase.ops == ["select", "select"]
 
 
 def test_without_supabase_cards_dont_persist():

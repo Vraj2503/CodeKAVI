@@ -33,29 +33,39 @@ export interface TourModelState {
   failure: HumanFailure | null;
   /** Still loading after SLOW_MS. */
   slow: boolean;
+  /** The prose was still pending when polling gave up (TEXT_POLL_LIMIT_MS): `recheck` looks again. */
+  stalled: boolean;
   retry: () => void;
   /** Ask the server to write the prose again after it failed. */
   retryText: () => Promise<boolean>;
+  /** Poll for the prose again after polling gave up. */
+  recheck: () => void;
 }
 
-/** Poll delays while the prose is written (it takes 30–60 s), and while a repo re-analyses. */
+/**
+ * Poll delays while the prose is written (a first run took 220–230 s in testing), and while a
+ * repo re-analyses. A failed poll waits its turn and tries again; it doesn't stop polling.
+ */
 const TEXT_POLL_MS = [4000, 6000, 8000, 10000, 15000];
 const REANALYZE_POLL_MS = [2000, 4000, 8000, 15000, 30000];
 /** Stop polling for prose after this long: the server calls a pending job stale at 5 min. */
 const TEXT_POLL_LIMIT_MS = 6 * 60_000;
 
 export function useTourModel(repoId: string): TourModelState {
-  const [state, setState] = useState<Omit<TourModelState, "retry" | "retryText">>({
+  const [state, setState] = useState<Omit<TourModelState, "retry" | "retryText" | "recheck">>({
     status: "loading",
     model: null,
     failure: null,
     slow: false,
+    stalled: false,
   });
   const abortRef = useRef<AbortController | null>(null);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const slowRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const attemptRef = useRef(0);
   const pollStartRef = useRef(0);
+  /** The model on screen has pending prose, so a failed poll should be tried again. */
+  const pendingRef = useRef(false);
   const loadRef = useRef<() => void>(() => {});
 
   const load = useCallback(() => {
@@ -67,18 +77,27 @@ export function useTourModel(repoId: string): TourModelState {
       if (!controller.signal.aborted) setState((s) => (s.model ? s : { ...s, slow: true }));
     }, SLOW_MS);
 
+    /** The next prose poll, backing off; past the limit, say so instead of polling on. */
+    const pollText = () => {
+      if (timerRef.current) clearTimeout(timerRef.current);
+      if (!pollStartRef.current) pollStartRef.current = Date.now();
+      if (Date.now() - pollStartRef.current >= TEXT_POLL_LIMIT_MS) {
+        setState((s) => ({ ...s, stalled: true }));
+        return;
+      }
+      const delay = TEXT_POLL_MS[Math.min(attemptRef.current, TEXT_POLL_MS.length - 1)];
+      attemptRef.current += 1;
+      timerRef.current = setTimeout(() => loadRef.current(), delay);
+    };
+
     fetchTour(repoId, controller.signal)
       .then((model) => {
         if (controller.signal.aborted) return;
         if (slowRef.current) clearTimeout(slowRef.current);
-        setState({ status: "ready", model, failure: null, slow: false });
-        if (model.text.status === "pending") {
-          if (!pollStartRef.current) pollStartRef.current = Date.now();
-          if (Date.now() - pollStartRef.current < TEXT_POLL_LIMIT_MS) {
-            const delay = TEXT_POLL_MS[Math.min(attemptRef.current, TEXT_POLL_MS.length - 1)];
-            attemptRef.current += 1;
-            timerRef.current = setTimeout(() => loadRef.current(), delay);
-          }
+        setState({ status: "ready", model, failure: null, slow: false, stalled: false });
+        pendingRef.current = model.text.status === "pending";
+        if (pendingRef.current) {
+          pollText();
         } else {
           attemptRef.current = 0;
           pollStartRef.current = 0;
@@ -96,16 +115,18 @@ export function useTourModel(repoId: string): TourModelState {
         }
         const failure = describeFailure(err, "the tour");
         console.warn("Tour failed:", failure.detail);
-        // A failed poll keeps the tour on screen; only a first load turns into an error.
+        // A failed poll keeps the tour on screen and polls again; only a first load turns into an error.
         setState((s) =>
-          s.model ? { ...s, slow: false } : { status: "error", model: null, failure, slow: false },
+          s.model ? { ...s, slow: false } : { status: "error", model: null, failure, slow: false, stalled: false },
         );
+        if (pendingRef.current) pollText();
       });
   }, [repoId]);
 
   useEffect(() => {
     attemptRef.current = 0;
     pollStartRef.current = 0;
+    pendingRef.current = false;
     loadRef.current = load;
     load();
     return () => {
@@ -119,7 +140,8 @@ export function useTourModel(repoId: string): TourModelState {
     if (timerRef.current) clearTimeout(timerRef.current);
     attemptRef.current = 0;
     pollStartRef.current = 0;
-    setState({ status: "loading", model: null, failure: null, slow: false });
+    pendingRef.current = false;
+    setState({ status: "loading", model: null, failure: null, slow: false, stalled: false });
     loadRef.current();
   }, []);
 
@@ -133,14 +155,25 @@ export function useTourModel(repoId: string): TourModelState {
     if (timerRef.current) clearTimeout(timerRef.current);
     attemptRef.current = 0;
     pollStartRef.current = Date.now();
+    pendingRef.current = true;
     setState((s) =>
-      s.model ? { ...s, model: { ...s.model, text: { status: "pending", since: Date.now() / 1000 } } } : s,
+      s.model
+        ? { ...s, stalled: false, model: { ...s.model, text: { status: "pending", since: Date.now() / 1000 } } }
+        : s,
     );
     timerRef.current = setTimeout(() => loadRef.current(), TEXT_POLL_MS[0]);
     return true;
   }, [repoId]);
 
-  return { ...state, retry, retryText };
+  const recheck = useCallback(() => {
+    if (timerRef.current) clearTimeout(timerRef.current);
+    attemptRef.current = 0;
+    pollStartRef.current = Date.now();
+    setState((s) => ({ ...s, stalled: false }));
+    loadRef.current();
+  }, []);
+
+  return { ...state, retry, retryText, recheck };
 }
 
 /* ── Call traces ────────────────────────────────────────────────────── */

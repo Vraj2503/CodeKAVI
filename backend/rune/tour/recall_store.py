@@ -19,6 +19,7 @@ from __future__ import annotations
 import json
 import logging
 import threading
+import time
 from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
@@ -29,6 +30,8 @@ RECALL_TABLE = "tour_recall"
 MAX_CARDS = 2000
 MAX_STORE_BYTES = 256 * 1024  # of compact JSON
 _MAX_KEY_CHARS = 512  # user ids, repo keys and card ids
+#: After Supabase says the table is missing, ask again this much later (the migration may have run).
+TABLE_RECHECK_S = 600.0
 
 
 def recall_store_problem(store: object) -> str | None:
@@ -74,7 +77,12 @@ class RecallStore:
     def __init__(self, get_supabase: Callable[[], Any]):
         self._supabase = get_supabase
         self._lock = threading.Lock()
-        self._table_missing = False  # until migration 004 runs, Supabase is skipped after one try
+        self._missing_until = 0.0  # until migration 004 runs, Supabase is skipped between checks
+
+    @property
+    def _table_missing(self) -> bool:
+        """Supabase said the table is missing less than TABLE_RECHECK_S ago: skip it until then."""
+        return time.monotonic() < self._missing_until
 
     def get(self, user_id: str, repo_key: str) -> tuple[bool, dict[str, Any] | None]:
         """(persist, store). persist False: the cards can't be kept here, so the page keeps them.
@@ -134,7 +142,7 @@ class RecallStore:
         if _is_missing_table(error):
             with self._lock:
                 first = not self._table_missing
-                self._table_missing = True
+                self._missing_until = time.monotonic() + TABLE_RECHECK_S
             if first:
                 logger.warning(
                     f"Supabase has no {RECALL_TABLE} table yet (backend/supabase_migrations/004_tour.sql): "

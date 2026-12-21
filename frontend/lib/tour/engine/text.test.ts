@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { estimateTextWidth, setTextMeasurer, splitAfterSeparators, textW, wrap } from "./text";
+import { estimateTextWidth, fitW, setTextMeasurer, splitAfterSeparators, textW, wrap } from "./text";
 
 /** 5 px a character at 10 px: easy arithmetic. */
 const fixed = (text: string, size: number) => text.length * size * 0.5;
@@ -70,5 +70,18 @@ describe("wrap", () => {
     expect(lines.length).toBeGreaterThan(1);
     expect(lines.length).toBeLessThanOrEqual(2);
     for (const l of lines) expect(textW(l, 14)).toBeLessThanOrEqual(120);
+  });
+});
+
+describe("fitW", () => {
+  it("keeps text that fits, and cuts the rest to fit with an ellipsis", () => {
+    setTextMeasurer(fixed);
+    expect(fitW("short", 100, 10)).toBe("short");
+    // 5 px a character: 40 px holds seven characters and the ellipsis
+    expect(fitW("a long label here", 40, 10)).toBe("a long…");
+    expect(textW(fitW("a long label here", 40, 10), 10)).toBeLessThanOrEqual(40);
+    // no trailing space before the ellipsis, and nothing left but the ellipsis when nothing fits
+    expect(fitW("ab cdefgh", 20, 10)).toBe("ab…");
+    expect(fitW("abcdef", 4, 10)).toBe("…");
   });
 });

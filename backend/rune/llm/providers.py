@@ -268,6 +268,9 @@ class GroqProvider:
             raise ValueError("GROQ_API_KEY not found. Set the GROQ_API_KEY environment variable.")
 
         self._client = Groq(api_key=api_key)
+        # One try and no SDK retries, for callers with a fallback of their own (the tour's prose
+        # and grading go to Gemini at once instead of waiting out Groq's backoff).
+        self._client_once = self._client.with_options(max_retries=0)
         # T4.2 — shared process-level breaker. ``record_success/record_failure``
         # are called from complete()/generate()/generate_stream() below.
         self._breaker = get_breaker("groq")
@@ -392,8 +395,16 @@ class GroqProvider:
         temperature: float,
         max_tokens: int,
         json_mode: bool = False,
+        *,
+        retry_rate_limit: bool = True,
+        reasoning_effort: str | None = None,
     ) -> tuple[str, dict, int]:
-        """Shared retry/breaker logic for generate(). Returns (content, usage, latency_ms)."""
+        """Shared retry/breaker logic for generate(). Returns (content, usage, latency_ms).
+
+        ``retry_rate_limit=False``: a 429 raises RateLimitError at once, without sleeping or
+        counting against the breaker (a rate limit says nothing about Groq's health).
+        ``reasoning_effort`` applies to reasoning models (gpt-oss) only.
+        """
         # T4.2 — breaker check before any network I/O.
         rejected = self._rejected_by_breaker()
         if rejected is not None:
@@ -418,13 +429,17 @@ class GroqProvider:
         )
         if json_mode:
             kwargs["response_format"] = {"type": "json_object"}
+        if reasoning_effort and "gpt-oss" in self.model_name:
+            kwargs["extra_body"] = {"reasoning_effort": reasoning_effort}
+        client = self._client if retry_rate_limit else self._client_once
+        retries = _MAX_RETRIES if retry_rate_limit else 0
 
-        for attempt in range(_MAX_RETRIES + 1):
+        for attempt in range(retries + 1):
             try:
                 start_ts = asyncio.get_event_loop().time()
                 response = await loop.run_in_executor(
                     current_io_executor.get(None),
-                    lambda: self._client.chat.completions.create(**kwargs),
+                    lambda: client.chat.completions.create(**kwargs),
                 )
                 self._breaker.record_success()
                 usage_obj = getattr(response, "usage", None)
@@ -438,7 +453,12 @@ class GroqProvider:
             except Exception as e:
                 err_str = str(e)
                 is_rate_limit = "429" in err_str or "rate limit" in err_str.lower()
-                if is_rate_limit and attempt < _MAX_RETRIES:
+                if is_rate_limit and not retry_rate_limit:
+                    from rune.exceptions import RateLimitError
+
+                    logger.warning(f"Groq 429 rate limit hit in generate(); not retrying: {e}")
+                    raise RateLimitError(f"Groq rate limit exceeded in generate(): {e}", detail=err_str) from e
+                if is_rate_limit and attempt < retries:
                     delay = _RETRY_DELAYS[attempt]
                     logger.warning(
                         f"Groq 429 rate limit hit in generate() "
@@ -491,15 +511,25 @@ class GroqProvider:
         max_tokens: int = 4096,
         json_mode: bool = False,
         user_id: str | None = None,
+        *,
+        retry_rate_limit: bool = True,
+        reasoning_effort: str | None = None,
     ) -> tuple[str, dict]:
         """Like generate(), but also returns the provider's real token usage.
 
         M-22/L-13 — routes that need to attribute usage to a user and report
         real (not estimated) token counts should call this instead of
         ``generate()``, which silently drops usage after recording it.
+        ``retry_rate_limit`` and ``reasoning_effort``: see ``_generate_core``.
         """
         content, usage, latency_ms = await self._generate_core(
-            system_prompt, user_prompt, temperature, max_tokens, json_mode
+            system_prompt,
+            user_prompt,
+            temperature,
+            max_tokens,
+            json_mode,
+            retry_rate_limit=retry_rate_limit,
+            reasoning_effort=reasoning_effort,
         )
         tokens = usage.get("total_tokens", 0)
         if tokens:
@@ -803,8 +833,15 @@ class GeminiProvider:
         max_tokens: int = 4096,
         json_mode: bool = False,
         user_id: str | None = None,
+        *,
+        retry_rate_limit: bool = True,
+        reasoning_effort: str | None = None,
     ) -> tuple[str, dict]:
-        """Like generate(), but also returns the provider's real token usage (M-22/L-13)."""
+        """Like generate(), but also returns the provider's real token usage (M-22/L-13).
+
+        Takes Groq's options so callers can treat both alike: Gemini never retries here, and
+        ``reasoning_effort`` is for Groq's reasoning models.
+        """
         content, usage, latency_ms = await self._generate_core(
             system_prompt, user_prompt, temperature, max_tokens, json_mode
         )

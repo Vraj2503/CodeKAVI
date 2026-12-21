@@ -12,6 +12,8 @@ import {
   LOT,
   MAXL,
   planOrder,
+  STANDS_MAX_BLOCKS,
+  STANDS_MAX_KIDS,
   standsData,
   STEP,
   STUB,
@@ -388,6 +390,39 @@ describe("what stands on a function", () => {
     expect((buildStandsModel(cm, 3, { veil: true }) as StandsModel).veil).toBe(true);
   });
 
+  it("caps a huge stack, counting every function left out on a '+N more' stub", () => {
+    // t ← 40 direct callers, each with 6 callers of its own: 280 functions stand on t
+    const direct = 40;
+    const each = 6;
+    const syms = [{ f: 0, n: "t", k: "function", l: 1, e: 2 }];
+    const calls: CallsData["calls"][number][] = [];
+    for (let i = 0; i < direct; i++) {
+      const c = syms.push({ f: 0, n: `c${i}`, k: "function", l: 10 + i, e: 11 + i }) - 1;
+      calls.push([c, 0, [10 + i], null, null]);
+      for (let j = 0; j < each; j++) {
+        const g = syms.push({ f: 0, n: `g${i}_${j}`, k: "function", l: 100 + i * each + j, e: 101 + i * each + j }) - 1;
+        calls.push([g, c, [100 + j], null, null]);
+      }
+    }
+    const big = buildCallsModel({ v: 1, sha: "x", files: [{ p: "big/m.py", n: 9999, imp: [] }], syms, calls, routes: [] }, { stageOf: () => "big", stageCat: () => 1 });
+    const m = buildStandsModel(big, 0) as StandsModel;
+    expect(m.kind).toBe("stands");
+    expect(m.order).toHaveLength(STANDS_MAX_BLOCKS);
+    expect(m.root.kids).toHaveLength(STANDS_MAX_KIDS);
+    expect(m.order.every((b) => b.kids.length <= STANDS_MAX_KIDS)).toBe(true);
+    // every function is drawn or counted once
+    const stubs = m.blocks.filter((b): b is StreetStub => !!b.stub);
+    const counted = stubs.reduce((a, b) => a + b.count, 0);
+    expect(m.order.length - 1 + counted).toBe(direct * (each + 1));
+    expect(m.capped).toBe(counted);
+    expect(m.beyond).toBe(0);
+    // the 16 callers left off the slab take their own callers with them
+    expect(m.blocks.find((b) => b.key === `${m.root.key}~rest`)).toMatchObject({ stub: "rest", count: (direct - STANDS_MAX_KIDS) * (each + 1) });
+    expect(stubs.every((b) => b.stub === "rest")).toBe(true);
+    // the panel still gets every floor
+    expect(m.floorList.map((f) => f.syms.length)).toEqual([direct, direct * each]);
+  });
+
   it("stacks a handler nothing calls on its own", () => {
     const m = buildStandsModel(cm, 0) as StandsModel;
     expect(m.kind).toBe("stands");
@@ -438,21 +473,21 @@ describe("the ripple fallback", () => {
     // stage order first (web has nothing lit), then by first appearance
     expect(m.plates.map((p) => p.stage)).toEqual(["api", "core"]);
     expect(m.plates[1].x0).toBeCloseTo(m.plates[0].x1 + 3.2, 9);
-    // reached files first, then the longest
+    // the file first, then by ring, then the longest
     expect(m.towers.filter((t) => t.stage === "core").map((t) => [t.key, t.ring])).toEqual([
-      ["f1", 1],
       ["f2", 0],
+      ["f1", 1],
       ["f3", 1],
     ]);
     const svc = m.towers.find((t) => t.file === 1);
     expect(svc?.h).toBeCloseTo(10 + Math.sqrt(300) * 1.6, 9);
   });
 
-  it("shows 36 files a plate and counts the rest", () => {
+  it("shows 36 files a plate and counts the rest, never dropping the file itself", () => {
     const many: CallsData = {
       v: 1,
       sha: "x",
-      // every file imports f0, so all 40 are lit; the longest come first
+      // every file imports f0, the shortest, so all 40 are lit: f0 first, then the longest
       files: Array.from({ length: 40 }, (_, i) => ({ p: `big/f${i}.py`, n: 10 + i, imp: i === 0 ? Array.from({ length: 39 }, (_, j) => j + 1) : [] })),
       syms: [],
       calls: [],
@@ -461,7 +496,9 @@ describe("the ripple fallback", () => {
     const m = buildRippleModel(buildCallsModel(many, { stageOf: () => "big", stageCat: () => 5 }), "big/f0.py");
     expect(m.plates).toEqual([expect.objectContaining({ stage: "big", hidden: 4 })]);
     expect(m.towers).toHaveLength(36);
-    expect(m.towers[0].key).toBe("f39");
+    expect(m.towers[0]).toMatchObject({ key: "f0", ring: 0 });
+    expect(m.towers[1].key).toBe("f39");
+    expect(m.towers.map((t) => t.key)).not.toContain("f1"); // the shortest of ring 1 make way
   });
 
   it("gives an empty ripple for a path it doesn't know", () => {

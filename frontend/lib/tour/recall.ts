@@ -137,6 +137,39 @@ export function scheduleLine(card: Recorded | null, now: number = Date.now()): s
   return `It comes back ${when}${why}.`;
 }
 
+/** What "Got it" and "Not yet" would each do to a card, from where its schedule stands now. */
+export function decideLine(store: RecallStore, id: string, now: number = Date.now()): string {
+  const right = record(store, id, true, now).card;
+  const wrong = record(store, id, false, now).card;
+  const miss = `“Not yet” brings it back ${dayLabel(wrong.due ?? now + DAY, now)}.`;
+  if (right.box >= 3) return `“Got it” makes three right in a row, so it won't come back; ${miss}`;
+  const when = right.due != null ? dayLabel(right.due, now) : "later";
+  if (right.early) return `It isn't due yet, so “Got it” keeps its date (${when}); ${miss}`;
+  return `“Got it” brings it back ${when}; ${miss}`;
+}
+
+/* ── The refresher ─────────────────────────────────────────────────── */
+
+/**
+ * The refresher's stops as indexes into `stops`, the recap left out: the model's
+ * `recallOrder` (most important first) where it names a stop, then the rest in tour order.
+ */
+export function refreshOrder(stops: readonly { id: string }[], recallOrder?: readonly string[] | null): number[] {
+  const index = new Map(stops.map((stop, i) => [stop.id, i]));
+  const taken = new Set<number>();
+  const out: number[] = [];
+  for (const id of recallOrder ?? []) {
+    const i = index.get(id);
+    if (i == null || id === "recap" || taken.has(i)) continue;
+    taken.add(i);
+    out.push(i);
+  }
+  stops.forEach((stop, i) => {
+    if (stop.id !== "recap" && !taken.has(i)) out.push(i);
+  });
+  return out;
+}
+
 /* ── Seeded choice: a retry shows the same options ─────────────────── */
 
 export function rng(seed: string): () => number {

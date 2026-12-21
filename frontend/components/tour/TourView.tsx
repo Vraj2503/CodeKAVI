@@ -3,8 +3,9 @@
 import { useEffect, useEffectEvent, useMemo, useRef, useState, type ReactNode } from "react";
 import { BookOpen, Link2, List, Network, X } from "lucide-react";
 import { FailureState } from "@/components/FailureState";
-import { buildRippleModel, buildStandsModel } from "@/lib/tour/engine";
-import { RichText } from "@/lib/tour/format";
+import { buildRippleModel, buildStandsModel, callText, tagText } from "@/lib/tour/engine";
+import type { CallsModel, StreetBlock, StreetModel } from "@/lib/tour/engine/types";
+import { plural, RichText } from "@/lib/tour/format";
 import { dueCards } from "@/lib/tour/recall";
 import type { TourModel } from "@/lib/tour/types";
 import type { TourCtx } from "./context";
@@ -13,10 +14,11 @@ import {
 } from "./panels/Core";
 import { PickerPanel, StandsPanel, StreetPanel } from "./panels/Depth";
 import { AnswerPanel, MapPromptPanel, PickPanel, ReviewPanel, StreetPromptPanel } from "./panels/Practice";
-import { CiteLink } from "./parts";
+import { CiteLink, shortPath } from "./parts";
+import { mapOnPhone } from "./scene";
 import { TourCanvas } from "./TourCanvas";
 import { useTourModel } from "./useTourData";
-import { useTourWalk } from "./useTourWalk";
+import { useTourWalk, type TextControls } from "./useTourWalk";
 import "./scene.css";
 import "./tour.css";
 
@@ -32,20 +34,23 @@ export default function TourView({ repoId }: { repoId: string }) {
       </div>
     );
   }
-  return <TourWorkspace repoId={repoId} model={data.model} retryText={data.retryText} />;
+  return (
+    <TourWorkspace repoId={repoId} model={data.model}
+      text={{ retry: data.retryText, recheck: data.recheck, stalled: data.stalled }} />
+  );
 }
 
-function TourWorkspace({ repoId, model, retryText }: {
+function TourWorkspace({ repoId, model, text }: {
   repoId: string;
   model: TourModel;
-  retryText: () => Promise<boolean>;
+  text: TextControls;
 }) {
   const [phone, setPhone] = useState(false);
   const [packets, setPackets] = useState(true);
   const [dialog, setDialog] = useState<"text" | "keys" | null>(null);
   const workspace = useRef<HTMLDivElement>(null);
   const panel = useRef<HTMLElement>(null);
-  const { ctx, menu, closeMenu, reviewLoading, street } = useTourWalk(repoId, model, phone, retryText);
+  const { ctx, menu, closeMenu, reviewLoading, street } = useTourWalk(repoId, model, phone, text);
   const { calls, view } = ctx;
   const veil = view.prompt?.kind === "stands" && !view.prompt.answered;
   const depth = useMemo(() => {
@@ -92,6 +97,7 @@ function TourWorkspace({ repoId, model, retryText }: {
     }
     if (event.key === "Escape") {
       if (view.prompt?.kind === "map") ctx.leaveMapPrompt();
+      else if (view.prompt?.kind === "street" && !view.prompt.review) ctx.prev();
       else if (view.prompt) ctx.finishPrompt({ skipped: !view.prompt.answered });
       else if (view.screen === "stage") ctx.go(view.prev, { step: view.prevStep });
       else if (view.screen === "answer") ctx.goRet(view.answer?.back ?? null);
@@ -142,7 +148,8 @@ function TourWorkspace({ repoId, model, retryText }: {
       : <StatePanel ctx={{ ...ctx, view: { ...view, state: "empty" } }} />;
   }
 
-  const noMap = phone && !["learn", "recall", "changes", "ask", "predict", "stage", "street", "stands"].includes(view.screen);
+  // One rule with TourCanvas (scene.ts): a phone shows the map where it carries the step, not on a street.
+  const noMap = phone && !mapOnPhone(view);
   return (
     <div className={"tour-workspace" + (phone ? " is-phone" : "") + (noMap ? " no-map" : "")} data-screen={view.screen} ref={workspace}>
       <TourCanvas ctx={ctx} depth={depth} street={street} packets={packets}
@@ -153,7 +160,7 @@ function TourWorkspace({ repoId, model, retryText }: {
         <TourMenu ctx={ctx} anchor={menu} packets={packets} onPackets={() => setPackets((p) => !p)}
           onDialog={setDialog} close={closeMenu} />
       )}
-      {dialog && <TourDialog mode={dialog} ctx={ctx} close={() => setDialog(null)} />}
+      {dialog && <TourDialog mode={dialog} ctx={ctx} street={street} close={() => setDialog(null)} />}
     </div>
   );
 }
@@ -225,20 +232,85 @@ function TourMenu({ ctx, anchor, packets, onPackets, onDialog, close }: {
   );
 }
 
-function TourDialog({ ctx, mode, close }: { ctx: TourCtx; mode: "text" | "keys"; close: () => void }) {
+const OUTLINE_LOTS: ["before" | "street" | "after", string][] = [
+  ["before", "Before the handler"],
+  ["street", "The handler"],
+  ["after", "After the response"],
+];
+const OUTLINE_LIST = { paddingInlineStart: "1.25em", listStyle: "disc outside" } as const;
+
+/** A street as text (spec §6): an indented outline of the trace, hiding what Predict still hides. */
+function TraceOutline({ cm, street }: { cm: CallsModel; street: StreetModel }) {
+  const shown = (b: StreetBlock) => {
+    const i = street.indexOf(b.key);
+    return i >= 0 && (!street.reveal || i <= street.maxSeen);
+  };
+  const item = (b: StreetBlock): ReactNode => {
+    const s = cm.syms[b.sym];
+    const kids = b.visibleKids.filter(shown);
+    const tag = b.tag ? tagText(b.tag, b.via) : b.rep ? "same as above" : b.back ? "calls back" : "";
+    return (
+      <li key={b.key}>
+        <code>{callText(cm, b.sym)}</code>{" "}
+        <span className="muted">
+          {shortPath(s.path)}:{s.l}
+          {tag ? ` · ${tag}` : ""}
+          {b.gaps ? ` · ${plural(b.gaps, "call")} not followed` : ""}
+        </span>
+        {kids.length > 0 && <ul style={OUTLINE_LIST}>{kids.map(item)}</ul>}
+      </li>
+    );
+  };
+  const lots = { before: street.before, street: [street.root], after: street.after };
+  const hidden = street.reveal ? street.order.length - 1 - street.maxSeen : 0;
+  return (
+    <div className="tour-text">
+      <p>
+        <b>{street.route.r}</b>: {plural(street.order.length, "step")}. Each function sits under the one that calls it.
+      </p>
+      {OUTLINE_LOTS.map(([lot, label]) => {
+        const top = lots[lot].filter(shown);
+        if (!top.length) return null;
+        return (
+          <section key={lot} className="sec">
+            <h3>{label}</h3>
+            <ul style={OUTLINE_LIST}>{top.map(item)}</ul>
+          </section>
+        );
+      })}
+      {hidden > 0 && (
+        <p className="muted">
+          {plural(hidden, "step")} further on {hidden === 1 ? "is" : "are"} hidden while Predict is on (⋯ menu).
+        </p>
+      )}
+    </div>
+  );
+}
+
+function TourDialog({ ctx, street, mode, close }: {
+  ctx: TourCtx;
+  street: StreetModel | null;
+  mode: "text" | "keys";
+  close: () => void;
+}) {
   const ref = useRef<HTMLDialogElement>(null);
   useEffect(() => {
     const element = ref.current;
     element?.showModal();
     return () => element?.close();
   }, []);
+  const trace = mode === "text" && ctx.view.screen === "street" && ctx.calls && street ? street : null;
   return (
     <dialog ref={ref} className="tour-dialog" aria-labelledby="tour-dialog-title" onCancel={close}>
       <header className="row">
-        <h2 id="tour-dialog-title" className="grow">{mode === "keys" ? "Keyboard shortcuts" : "Read the tour"}</h2>
+        <h2 id="tour-dialog-title" className="grow">
+          {mode === "keys" ? "Keyboard shortcuts" : trace ? "Read the trace" : "Read the tour"}
+        </h2>
         <button type="button" className="btn ghost" aria-label="Close" onClick={close}><X size={16} /></button>
       </header>
-      {mode === "keys" ? (
+      {trace && ctx.calls ? (
+        <TraceOutline cm={ctx.calls} street={trace} />
+      ) : mode === "keys" ? (
         <dl className="tour-shortcuts">
           <dt><kbd>←</kbd> <kbd>→</kbd></dt><dd>Previous or next stop</dd>
           <dt><kbd>Enter</kbd></dt><dd>Select the focused map block</dd>

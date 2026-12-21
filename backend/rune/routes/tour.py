@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import gzip
+import hashlib
 import itertools
 import json
 import logging
@@ -32,15 +33,24 @@ from pydantic import BaseModel, Field
 
 from rune.auth import verify_supabase_token
 from rune.cache import AnalysisCache
-from rune.config import shown_in_views
 from rune.embedding import EmbeddingProviderUnavailable
-from rune.fact_store import facts_repo_id, top_symbols
-from rune.index_status import resolve_embedding_identity, resolve_index_status, vector_repo_id
+from rune.fact_store import facts_repo_id, lead_symbol
+from rune.index_status import (
+    COMPLETE,
+    EMPTY,
+    FAILED,
+    INTERRUPTED,
+    NOT_CONFIGURED,
+    PARTIAL,
+    PENDING,
+    resolve_index_status,
+    vector_repo_id,
+)
 from rune.limiter import per_minute
 from rune.quota import get_token_tracker
 from rune.routes.dependencies import get_cache
 from rune.routes.visualize import _load_repo
-from rune.tour.model import build_model, parse_signature
+from rune.tour.model import build_model, in_stages, parse_signature
 from rune.tour.text import TEXT_VERSION, design_questions, pending, usable, write_text
 from rune.utils import run_sync
 
@@ -58,9 +68,16 @@ _GRADES: dict[str, deque] = defaultdict(deque)
 GRADES_PER_HOUR = 60
 
 
-def _json(payload: Any, request: Request, *, status_code: int = 200) -> Response:
+def _json(payload: Any, request: Request, *, status_code: int = 200, etag: bool = False) -> Response:
+    """JSON, gzipped when large. ``etag``: revalidated on every use, so a poll that finds nothing
+    new costs a 304 instead of the whole body."""
     body = json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
     headers = {"Cache-Control": "no-store", "Vary": "Accept-Encoding"}
+    if etag:
+        tag = 'W/"' + hashlib.sha1(body, usedforsecurity=False).hexdigest()[:20] + '"'
+        headers.update({"ETag": tag, "Cache-Control": "private, no-cache"})
+        if tag in (request.headers.get("if-none-match") or ""):
+            return Response(status_code=304, headers=headers)
     if len(body) > 4096 and "gzip" in (request.headers.get("accept-encoding") or ""):
         body = gzip.compress(body, compresslevel=6)
         headers["Content-Encoding"] = "gzip"
@@ -89,9 +106,7 @@ async def _context(repo_id: str, cache: AnalysisCache, user_id: str) -> tuple[di
 
 def _shown(record: dict) -> list[str]:
     return [
-        p["path"]
-        for p in record.get("file_profiles") or []
-        if p.get("path") and shown_in_views(p["path"], p.get("role"))
+        p["path"] for p in record.get("file_profiles") or [] if p.get("path") and in_stages(p["path"], p.get("role"))
     ]
 
 
@@ -216,7 +231,7 @@ async def get_tour(
     if idle and _start_text(request, record, repo_id, origin, cache, user_id):
         text = {"v": TEXT_VERSION, "status": "pending", "at": int(time.time())}
     model = await run_sync(_model, record, repo_id, origin, facts, calls, text)
-    return _json(_public(model, text, calls), request)
+    return _json(_public(model, text, calls), request, etag=True)
 
 
 @router.post("/tour/{repo_id}/text", dependencies=[Depends(per_minute(2))])
@@ -252,7 +267,7 @@ async def get_tour_calls(
     model = await run_sync(_model, record, repo_id, origin, facts, calls, text)
     stage_of = model.get("stageOf") or {}
     files = [{**f, "st": stage_of.get(f.get("p"))} for f in calls.get("files") or []]
-    return _json({**calls, "files": files}, request)
+    return _json({**calls, "files": files}, request, etag=True)
 
 
 # ── Ask ───────────────────────────────────────────────────────────────────
@@ -324,7 +339,7 @@ def build_question_tour(question: str, model: dict, hits: list[dict], facts: dic
         for p in files[:3]:
             purpose = purposes.get(p) or ""
             lines.append(f"`{p.rsplit('/', 1)[-1]}`" + (f": {purpose}" if purpose else ""))
-        sym = top_symbols(facts.get(files[0]), 1) if files else []
+        sym = lead_symbol(facts.get(files[0])) if files else None
         steps.append(
             {
                 "focus": sid,
@@ -332,7 +347,7 @@ def build_question_tour(question: str, model: dict, hits: list[dict], facts: dic
                 "text": " ".join(lines) if lines else "The question's path passes through here.",
                 "files": files,
                 "matched": bool(files),
-                "cite": {"file": files[0], "line": int(sym[0].get("line") or 1)} if files else None,
+                "cite": {"file": files[0], "line": int((sym or {}).get("line") or 1)} if files else None,
             }
         )
     links = [[a, b] for a, b in itertools.pairwise(route)]
@@ -343,6 +358,27 @@ def build_question_tour(question: str, model: dict, hits: list[dict], facts: dic
         "routeLinks": links,
         "steps": steps,
     }
+
+
+#: Index states worth a search: complete, partly indexed, or still filling (inserts land as they go).
+_SEARCHABLE = {COMPLETE, PARTIAL, PENDING, INTERRUPTED}
+
+
+def _search_unavailable(message: str) -> HTTPException:
+    return HTTPException(status_code=503, detail={"error": "search_unavailable", "message": message})
+
+
+def _no_index_message(status: dict | None) -> str:
+    state = (status or {}).get("status")
+    if state == PENDING:
+        return "This repository's code is still being indexed. Try again in a minute."
+    if state == EMPTY:
+        return "This repository has no source files to index, so there's no code to search."
+    if state in (FAILED, INTERRUPTED):
+        return "Indexing didn't finish for this analysis, so its code can't be searched. Re-analyze to retry."
+    if state == NOT_CONFIGURED:
+        return "Code search wasn't set up when this repository was analyzed. Re-analyze it to index its code."
+    return "This analysis has no code index to search. Re-analyze the repository to build one."
 
 
 @router.post("/tour/{repo_id}/ask", dependencies=[Depends(per_minute(5))])
@@ -358,23 +394,27 @@ async def ask_tour(
     if not get_token_tracker().check_quota(user_id):
         raise _quota_error(user_id)
     if not zilliz_client.uri or not zilliz_client.token:
-        raise HTTPException(status_code=503, detail="Code search isn't configured on this server.")
+        raise _search_unavailable("Code search isn't configured on this server.")
     record, origin = await _context(repo_id, cache, user_id)
+    status = await resolve_index_status(cache, record, repo_id)
+    state = (status or {}).get("status")
+    if status is not None and state not in _SEARCHABLE:  # nothing to search: skip the embedding call
+        raise _search_unavailable(_no_index_message(status))
     facts, calls, text = await _inputs(record, origin, cache)
     model = await run_sync(_model, record, repo_id, origin, facts, calls, text)
     try:
-        identity = await resolve_embedding_identity(cache, record, repo_id)
-        status = await resolve_index_status(cache, record, repo_id)
         hits = await zilliz_client.search(
             body.question,
             vector_repo_id(record, repo_id),
             limit=12,
-            embedding_identity=identity,
+            embedding_identity=(status or {}).get("embedding_identity") or "cloudflare",
             document_prefix=(status or {}).get("document_prefix"),
         )
     except EmbeddingProviderUnavailable as e:
         logger.warning("tour ask: search unavailable for %s: %s", repo_id, e)
-        raise HTTPException(status_code=503, detail="Code search is unavailable right now. Try again soon.") from e
+        raise _search_unavailable("Code search is unavailable right now. Try again soon.") from e
+    if not hits and state not in (COMPLETE, PARTIAL):  # still indexing, or a record with no status
+        raise _search_unavailable(_no_index_message(status))
     return _json(build_question_tour(body.question, model, hits or [], facts), request)
 
 
@@ -454,6 +494,10 @@ async def grade_tour_answer(
         return await read_lines(record, repo_id, path, cache=cache)
 
     result = await grade_answer(question, reference, cites, body.answer, read=read, user_id=user_id)
+    if result.get("error") == "unavailable":
+        raise HTTPException(
+            status_code=503, detail={"error": "grader_unavailable", "message": result.get("message") or ""}
+        )
     return _json(result, request)
 
 
@@ -488,16 +532,20 @@ async def put_tour_recall(
     record, _ = await _context(repo_id, cache, user_id)
     raw = await request.body()
     if len(raw) > 300_000:
-        raise HTTPException(status_code=413, detail="Recall data is too large.")
+        raise HTTPException(status_code=413, detail={"error": "too_large", "message": "Recall data is too large."})
+    if not raw.strip():
+        raise HTTPException(status_code=400, detail={"error": "bad_recall", "message": "Recall data is empty."})
     try:
-        store = json.loads(raw or b"{}")
-    except ValueError as e:
-        raise HTTPException(status_code=400, detail="Recall data isn't valid JSON.") from e
+        store = json.loads(raw)
+    except (ValueError, RecursionError) as e:  # RecursionError: nested too deep to parse
+        raise HTTPException(
+            status_code=400, detail={"error": "bad_recall", "message": "Recall data isn't valid JSON."}
+        ) from e
     from rune.tour.recall_store import recall_store_problem
 
     problem = recall_store_problem(store)
     if problem:
-        raise HTTPException(status_code=422, detail=problem)
+        raise HTTPException(status_code=422, detail={"error": "bad_recall", "message": problem})
     persist = await run_sync(_recall_store(cache).put, user_id, _repo_key(record), store)
     return _json({"persist": persist}, request)
 

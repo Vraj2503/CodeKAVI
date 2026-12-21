@@ -33,9 +33,11 @@ class FakeProvider:
         self.model_name = f"{name}-model"
         self.answers = list(answers)
         self.calls: list[tuple[str, str]] = []
+        self.options: list[dict] = []
 
-    async def generate_with_usage(self, system, user, **_kw):
+    async def generate_with_usage(self, system, user, **kw):
         self.calls.append((system, user))
+        self.options.append(kw)
         answer = self.answers.pop(0) if self.answers else "{}"
         if isinstance(answer, Exception):
             raise answer
@@ -91,6 +93,20 @@ def test_stop_drops_citations_outside_the_excerpts_and_strips_markup():
     assert stop["question"] == {"text": "What if?", "hint": "Look at line 12."}
 
 
+def test_a_reply_of_the_wrong_shape_parses_to_what_fits():
+    data = {"how": {"a": 1}, "recall": 7, "code": {"file": ROUTES, "start": 11, "hl": 12}, "question": "x"}
+    stop = parse_stop(data, [EXCERPT])
+    assert stop["how"] == [] and stop["recall"] == [] and stop["question"] is None
+    assert stop["code"]["start"] == 11 and stop["code"]["hl"] == []
+    assert parse_grouping({"stages": {"api": {"files": [ROUTES]}}}, [ROUTES]) is None
+    assert parse_grouping({"stages": [{"id": "api", "files": 3}]}, [ROUTES]) is None
+
+
+def test_clip_keeps_generics_and_drops_tags():
+    text = "Returns `List<T>` and `Promise<void>` from <code>load</code>, <b>fast</b>."
+    assert text_mod._clip(text, 200) == "Returns `List<T>` and `Promise<void>` from load, fast."
+
+
 def test_stop_without_excerpts_has_no_code():
     stop = parse_stop({"lede": "x", "code": {"file": ROUTES, "start": 1}}, [])
     assert stop["code"] is None and stop["how"] == []
@@ -102,6 +118,8 @@ def test_complete_json_falls_back_to_gemini_on_a_rate_limit(monkeypatch):
     _providers(monkeypatch, groq, gemini)
     data, meta = asyncio.run(complete_json("s", "u", max_tokens=10, user_id="u1"))
     assert data == {"ok": 1} and meta["provider"] == "gemini" and meta["tokens"] == 100
+    # One try, no backoff sleeps: Gemini takes over at once.
+    assert groq.options[0]["retry_rate_limit"] is False and groq.options[0]["reasoning_effort"] == "low"
 
 
 def test_complete_json_retries_invalid_json_then_falls_back(monkeypatch):
@@ -167,6 +185,32 @@ def test_write_text_groups_then_writes_every_stop(monkeypatch):
     assert text["stops"]["data"]["whyCite"] is None
     deck = design_questions(model, text)
     assert {q["id"] for q in deck} == {f"design:{sid}" for sid in written}
+
+
+def test_one_stop_failing_costs_that_stop_not_the_tour(monkeypatch):
+    record, facts = _record(), _facts()
+    grouping = {
+        "stages": [
+            {"id": "api", "label": "API", "kind": "entry", "files": [ROUTES]},
+            {"id": "billing", "label": "Billing", "kind": "process", "files": [BILLING, UTILS, *SVCS]},
+            {"id": "data", "label": "Data", "kind": "store", "files": [MODELS]},
+        ],
+    }
+    answers = [json.dumps(grouping)] + [_stop_answer(ROUTES, 10)] * 20
+    _providers(monkeypatch, FakeProvider("groq", answers), FakeProvider("gemini", []))
+
+    async def read(path: str):
+        if path == MODELS:
+            raise OSError("the clone is gone")
+        return [f"{path} line {n}" for n in range(1, 200)]
+
+    def model_for(g):
+        return build_model(record, "repo1", facts, None, g)
+
+    importance = {p["path"]: p["importance_score"] for p in record["file_profiles"]}
+    text = asyncio.run(write_text(model_for, facts, importance, read, user_id="u1"))
+    assert usable(text)
+    assert "data" not in text["stops"] and {"api", "billing"} <= set(text["stops"])
 
 
 def test_pending_goes_stale():

@@ -10,11 +10,12 @@ import { askTour, gradeAnswer, TourApiError } from "@/lib/tour/api";
 import {
   buildCallsModel, buildStreetModel, carryStep, planOrder, STREET_PLAY_MS, STREET_PLAY_MS_REDUCED,
 } from "@/lib/tour/engine";
-import { gradeQuestion, pickChips, pickFor, picksOf, streetPrompts } from "@/lib/tour/practice";
-import { dueCards, mapAnswer, mapPrompts, parseCard, record } from "@/lib/tour/recall";
+import { gradeFailure, graderDown, gradeQuestion, pickChips, pickFor, picksOf, streetPrompts } from "@/lib/tour/practice";
+import { dueCards, mapAnswer, mapPrompts, parseCard, record, refreshOrder } from "@/lib/tour/recall";
 import type { QuestionTour, TourModel } from "@/lib/tour/types";
 import {
-  hashOf, initialView, parseHash, type AnswerState, type PromptState, type Ret, type ReviewState, type Screen, type View,
+  hashOf, initialView, parseHash, type AnswerState, type PickPromptState, type PromptState, type Ret, type ReviewState,
+  type Screen, type View,
 } from "@/lib/tour/view";
 import type { GoOptions, TourCtx } from "./context";
 import { useProgress, useRecall, useTourCalls } from "./useTourData";
@@ -23,7 +24,14 @@ const CALL_SCREENS: readonly Screen[] = ["learn", "stage", "follow", "street", "
 const toggle = (list: string[], value: string) => list.includes(value) ? list.filter((x) => x !== value) : [...list, value];
 const clamp = (i: number, len: number) => Math.max(0, Math.min(len - 1, i));
 
-export function useTourWalk(repoId: string, model: TourModel, phone: boolean, retryText: () => Promise<boolean>) {
+/** The prose's state from useTourModel: rewrite it after a failure, or look again after polling gave up. */
+export interface TextControls {
+  retry: () => Promise<boolean>;
+  recheck: () => void;
+  stalled: boolean;
+}
+
+export function useTourWalk(repoId: string, model: TourModel, phone: boolean, text: TextControls) {
   const router = useRouter();
   const { user } = useAuth();
   const [view, setView] = useState(initialView);
@@ -31,6 +39,8 @@ export function useTourWalk(repoId: string, model: TourModel, phone: boolean, re
   const [asking, setAsking] = useState(false);
   const [menu, setMenu] = useState<HTMLElement | null>(null);
   const [reviewLoading, setReviewLoading] = useState(false);
+  /** A check failed in a way that stops every check for now: the deck's manual tick comes back. */
+  const [graderOffline, setGraderOffline] = useState(false);
   const [progress, updateProgress] = useProgress(repoId);
   const fullName = (model.repo.owner + "/" + model.repo.name).toLowerCase();
   const repoKey = model.repo.sha ? fullName + "@" + model.repo.sha : fullName;
@@ -39,6 +49,8 @@ export function useTourWalk(repoId: string, model: TourModel, phone: boolean, re
   const questionBack = useRef<Ret | null>(null);
   const streetPositions = useRef(new Map<string, number>());
   const handledHash = useRef("");
+  /** The arrival hash has been read: from then on the URL follows the view. */
+  const hashRead = useRef(false);
   const [seen, setSeen] = useState<Record<string, string>>({});
   const skipped = useRef(new Set<string>());
   const wantsCalls = CALL_SCREENS.includes(view.screen) || reviewLoading;
@@ -58,21 +70,36 @@ export function useTourWalk(repoId: string, model: TourModel, phone: boolean, re
     });
   }, [data, model.stops, model.system.nodes]);
   const picks = useMemo(() => calls ? picksOf(calls) : [], [calls]);
-  const refresh = useMemo(() => model.stops.flatMap((stop, i) => stop.id === "recap" ? [] : [i]), [model.stops]);
+  const refresh = useMemo(() => refreshOrder(model.stops, model.recallOrder), [model.stops, model.recallOrder]);
+  /** The model ranked the stops, so the refresher can say "most important first". */
+  const refreshRanked = useMemo(
+    () => !!model.recallOrder?.some((id) => id !== "recap" && model.stops.some((stop) => stop.id === id)),
+    [model.stops, model.recallOrder],
+  );
   const prompts = useMemo(() => mapPrompts(model), [model]);
+  /** A review card on a street hides its hop even with Predict off. */
+  const reviewStreet = view.prompt?.kind === "street" && view.prompt.review;
 
   const street = useMemo(() => {
     if (!calls || view.screen !== "street" || !view.route) return null;
     const next = buildStreetModel(calls, {
       route: view.route, step: view.sstep, unfold: new Set(view.unfold), errOpen: new Set(view.errOpen),
-      allErr: view.allErr, reveal: recall.store.predict, highlight: view.hl,
+      allErr: view.allErr, reveal: recall.store.predict || reviewStreet, highlight: view.hl,
     });
     if (!next?.reveal) return next;
     return { ...next, maxSeen: Math.max(next.step, next.indexOf(seen[view.route] ?? "")) };
-  }, [calls, view.screen, view.route, view.sstep, view.unfold, view.errOpen, view.allErr, view.hl, recall.store.predict, seen]);
+  }, [calls, view.screen, view.route, view.sstep, view.unfold, view.errOpen, view.allErr, view.hl, recall.store.predict, reviewStreet, seen]);
 
   function patch(update: Partial<View>) {
     setView((current) => ({ ...current, ...update }));
+  }
+
+  /**
+   * Patch the view while prompt `id` is on screen. A no-op once the view has moved on, so a
+   * late click or key can't bring a closed prompt back over another screen.
+   */
+  function patchPrompt(id: string, update: Partial<View>) {
+    setView((current) => (current.prompt?.id === id ? { ...current, ...update } : current));
   }
 
   function mark(mode: "learn" | "recall" | "changes", id: string, step: number) {
@@ -170,7 +197,7 @@ export function useTourWalk(repoId: string, model: TourModel, phone: boolean, re
     };
   }
 
-  function pickPrompt(id: string, review = false): PromptState | null {
+  function pickPrompt(id: string, review = false): PickPromptState | null {
     const pk = calls && pickFor(calls, id);
     if (!pk || !calls) return null;
     const chips = pickChips(calls, pk);
@@ -319,12 +346,24 @@ export function useTourWalk(repoId: string, model: TourModel, phone: boolean, re
     else go("learn", { step: p.returnStep - 1 });
   }
 
+  /**
+   * ← on a street prompt (R14): one hop back, without revealing the hidden hop or counting it
+   * as skipped, so → asks again. Once answered, the hop is already shown: step back from it.
+   */
+  function leaveStreetPrompt() {
+    const p = view.prompt;
+    if (p?.kind !== "street" || p.review || !street) return;
+    const i = street.indexOf(p.sp.key);
+    const at = p.answered && i >= 0 ? i - 1 : street.step;
+    patchPrompt(p.id, { prompt: null, sstep: Math.max(0, at), playing: false });
+  }
+
   function answerMap() {
     const p = view.prompt;
     if (p?.kind !== "map" || p.answered || !p.sel.length) return;
     const expected = new Set(mapAnswer(model, p).map((a) => a.id));
     const ok = expected.size === p.sel.length && p.sel.every((id) => expected.has(id));
-    patch({ prompt: { ...p, answered: { ok }, card: saveCard(p.id, ok) } });
+    patchPrompt(p.id, { prompt: { ...p, answered: { ok }, card: saveCard(p.id, ok) } });
   }
 
   function answerStreet(name: string) {
@@ -333,7 +372,10 @@ export function useTourWalk(repoId: string, model: TourModel, phone: boolean, re
     const ok = name === calls.syms[p.sp.s].n;
     const i = street.indexOf(p.sp.key);
     if (i >= 0) markStreet(street.route.r, p.sp.key);
-    patch({ sstep: i >= 0 ? i : street.step, prompt: { ...p, answered: { ok, choice: name }, card: saveCard(p.id, ok) } });
+    patchPrompt(p.id, {
+      sstep: i >= 0 ? i : street.step,
+      prompt: { ...p, answered: { ok, choice: name }, card: saveCard(p.id, ok) },
+    });
   }
 
   function answerPick() {
@@ -342,13 +384,20 @@ export function useTourWalk(repoId: string, model: TourModel, phone: boolean, re
     const missed = p.chips.filter((x) => x.t && !p.sel.includes(x.r)).map((x) => x.r);
     const extra = p.chips.filter((x) => !x.t && p.sel.includes(x.r)).map((x) => x.r);
     const ok = !missed.length && !extra.length;
-    const right = p.sel.length - extra.length;
-    patch({ prompt: { ...p, answered: { ok, right, missed, extra }, card: saveCard(p.id, ok) } });
+    // Chips judged right, picked or rightly left out: the line reads "N of <all chips> right".
+    const right = p.chips.filter((x) => x.t === p.sel.includes(x.r)).length;
+    patchPrompt(p.id, { prompt: { ...p, answered: { ok, right, missed, extra }, card: saveCard(p.id, ok) } });
   }
 
   function openPick(id: string) {
     const prompt = pickPrompt(id);
-    if (prompt) go("stands", { sym: id, from: view.route, ret: view.route ? null : retHere() }, { prompt });
+    if (!prompt) return;
+    if (view.screen === "stands" && !view.prompt && view.sym === id) {
+      // From the stack it veils: Back lifts the veil, and the stack keeps its own way back.
+      go("stands", { sym: id, from: view.from, ret: view.ret }, { prompt: { ...prompt, inStack: true } });
+      return;
+    }
+    go("stands", { sym: id, from: view.route, ret: view.route ? null : retHere() }, { prompt });
   }
 
   function finish() {
@@ -356,6 +405,12 @@ export function useTourWalk(repoId: string, model: TourModel, phone: boolean, re
     go("done");
   }
 
+  function clearQuestion() {
+    setQuestion(null);
+    goRet(questionBack.current);
+  }
+
+  /** → (and the footers' next button): a step on, and past the last step, what "Done" does. */
   function next() {
     if (view.prompt?.kind === "map") {
       if (view.prompt.answered || !view.prompt.sel.length) finishPrompt({ skipped: !view.prompt.answered });
@@ -371,14 +426,23 @@ export function useTourWalk(repoId: string, model: TourModel, phone: boolean, re
         go("predict", {}, { prompt: mapPrompt(p.ch) });
       } else if (view.step < model.stops.length - 1) go("learn", { step: view.step + 1 });
       else finish();
-    } else if (view.screen === "recall" || view.screen === "changes" || view.screen === "ask") {
-      go(view.screen, { step: view.step + 1 });
+    } else if (view.screen === "recall" || view.screen === "changes") {
+      const steps = view.screen === "recall" ? refresh.length : model.changes?.steps.length ?? 0;
+      if (view.step < steps - 1) go(view.screen, { step: view.step + 1 });
+      else go("home");
+    } else if (view.screen === "ask") {
+      if (view.step < (question?.steps.length ?? 0) - 1) go("ask", { step: view.step + 1 });
+      else clearQuestion();
+    } else if (view.screen === "review" && !reviewLoading) {
+      go("recall", { step: 0 });
     }
   }
 
+  /** ←: a step back. A review card stays put (its Skip is explicit); a prompt goes back without its answer. */
   function prev() {
+    if (view.prompt?.review) return;
     if (view.prompt?.kind === "map") leaveMapPrompt();
-    else if (view.prompt?.kind === "street") finishPrompt({ skipped: !view.prompt.answered });
+    else if (view.prompt?.kind === "street") leaveStreetPrompt();
     else if (street) setStreetStep(street.step - 1);
     else if (view.step > 0 && (view.screen === "learn" || view.screen === "recall" || view.screen === "changes" || view.screen === "ask")) {
       go(view.screen, { step: view.step - 1 });
@@ -400,11 +464,16 @@ export function useTourWalk(repoId: string, model: TourModel, phone: boolean, re
     patch({ answer: { ...a, busy: true, tried: true, failure: null, result: null } });
     try {
       const result = await gradeAnswer(repoId, a.q.id, a.answer.trim(), controller.signal);
-      if (!controller.signal.aborted) patch({ answer: { ...a, busy: false, tried: true, result, failure: null } });
+      if (controller.signal.aborted) return;
+      if (result.ok) setGraderOffline(false);
+      else if (result.error === "unavailable") setGraderOffline(true);
+      patch({ answer: { ...a, busy: false, tried: true, result, failure: null } });
     } catch (err) {
       if (controller.signal.aborted) return;
-      const failure = err instanceof TourApiError && err.code === "quota_exceeded" ? "quota"
-        : err instanceof TourApiError && err.status === 429 ? "rate" : isTimeout(err) ? "timeout" : "network";
+      const failure = gradeFailure(
+        err instanceof TourApiError ? { status: err.status, code: err.code } : null, isTimeout(err),
+      );
+      if (graderDown(failure)) setGraderOffline(true);
       patch({ answer: { ...a, busy: false, tried: true, failure, result: null } });
     }
   }
@@ -425,6 +494,7 @@ export function useTourWalk(repoId: string, model: TourModel, phone: boolean, re
     } catch (err) {
       if (controller.signal.aborted) return;
       if (err instanceof TourApiError && err.code === "quota_exceeded") go("state", { state: "quota" });
+      else if (err instanceof TourApiError && err.code === "search_unavailable") go("state", { state: "nosearch" });
       else {
         go("home");
         const failure = describeFailure(err);
@@ -434,6 +504,7 @@ export function useTourWalk(repoId: string, model: TourModel, phone: boolean, re
   }
 
   const readHash = useEffectEvent((force: boolean) => {
+    hashRead.current = true;
     const hash = window.location.hash;
     if (!force && hash === handledHash.current) return;
     handledHash.current = hash;
@@ -470,6 +541,18 @@ export function useTourWalk(repoId: string, model: TourModel, phone: boolean, re
     };
   }, []);
 
+  // The URL names what is on screen. go() pushes a hash for each move; this corrects the
+  // rest in place: a hash that led nowhere (`#ask/2` after a reload, an unknown stage) and
+  // any view a hash can't produce, such as a prompt that outlived its screen.
+  useEffect(() => {
+    if (!hashRead.current) return;
+    const hash = hashOf(view);
+    if (hash && window.location.hash !== "#" + hash) {
+      window.history.replaceState(null, "", "#" + hash);
+      handledHash.current = window.location.hash;
+    }
+  }, [view]);
+
   const alignToModel = useEffectEvent(() => {
     if (view.screen === "answer" && !view.answer) readHash(true);
     if (view.screen === "stage" && view.stage && !model.stages[view.stage]) go("home");
@@ -492,7 +575,8 @@ export function useTourWalk(repoId: string, model: TourModel, phone: boolean, re
 
   const ctx: TourCtx = {
     repoId, model, view, progress, recall, calls, callsStatus, picks, question, asking, textStatus: model.text.status,
-    phone, menuOpen: menu !== null, refresh, stageName, go, patch, next, prev, startMode, finish,
+    textStalled: text.stalled, phone, menuOpen: menu !== null, refresh, refreshRanked, graderOffline,
+    stageName, go, patch, next, prev, startMode, finish,
     restart: () => {
       skipped.current.clear();
       updateProgress((p) => ({ ...p, seen: { ...p.seen, learn: [] }, last: null }));
@@ -500,36 +584,50 @@ export function useTourWalk(repoId: string, model: TourModel, phone: boolean, re
     },
     toggleReady: (id) => updateProgress((p) => ({ ...p, ready: toggle(p.ready, id) })),
     toggleHint: (id) => patch({ openHints: toggle(view.openHints, id) }),
-    ask, clearQuestion: () => { setQuestion(null); goRet(questionBack.current); },
+    ask, clearQuestion,
     openMenu: (anchor) => setMenu(menu === anchor ? null : anchor),
     toast: (message) => { notify(message); },
     handoff: (to, prompt) => {
       if (to === "chat" && prompt) setChatPrefill(repoId, prompt);
       router.push("/repo/" + encodeURIComponent(repoId) + "/" + to);
     },
-    retryText: () => { void retryText().then((ok) => { if (!ok) notify.error("Couldn’t start the explanations. Try again shortly."); }); },
+    retryText: () => { void text.retry().then((ok) => { if (!ok) notify.error("Couldn’t start the explanations. Try again shortly."); }); },
+    recheckText: text.recheck,
     retryCalls, goRet, retHere, answerMap,
     toggleStage: (id) => {
       const p = view.prompt;
-      if (p?.kind === "map" && !p.answered && p.at !== id && id !== "client") patch({ prompt: { ...p, sel: toggle(p.sel, id) } });
+      if (p?.kind === "map" && !p.answered && p.at !== id && id !== "client") {
+        patchPrompt(p.id, { prompt: { ...p, sel: toggle(p.sel, id) } });
+      }
     },
     finishPrompt, leaveMapPrompt, answerStreet,
     predictOff: () => {
       recall.update((store) => ({ ...store, predict: false }));
-      if (view.prompt) finishPrompt({ skipped: !view.prompt.answered });
+      // Only a predict prompt goes (R15): a review card and a blast-radius pick stay on screen.
+      const p = view.prompt;
+      if (p && !p.review && p.kind !== "stands") finishPrompt({ skipped: !p.answered });
     },
     togglePickChip: (r) => {
       const p = view.prompt;
-      if (p?.kind === "stands" && !p.answered) patch({ prompt: { ...p, sel: toggle(p.sel, r) } });
+      if (p?.kind === "stands" && !p.answered) patchPrompt(p.id, { prompt: { ...p, sel: toggle(p.sel, r) } });
     },
     answerPick, openPick, startReview, openAnswer,
     setAnswerText: (answer) => { if (view.answer && !view.answer.busy) patch({ answer: { ...view.answer, answer } }); },
     checkAnswer,
     decide: (ok) => {
-      if (!view.answer) return;
-      saveCard(view.answer.q.id, ok);
-      if (view.answer.review) advanceReview(ok);
-      else goRet(view.answer.back);
+      const a = view.answer;
+      if (!a) return;
+      saveCard(a.q.id, ok);
+      // A deck question is "ready" once answered with "Got it" (spec §10); "Not yet" takes that back.
+      const deckId = a.q.deck?.id;
+      if (deckId) {
+        updateProgress((p) => ({
+          ...p,
+          ready: ok ? (p.ready.includes(deckId) ? p.ready : [...p.ready, deckId]) : p.ready.filter((x) => x !== deckId),
+        }));
+      }
+      if (a.review) advanceReview(ok);
+      else goRet(a.back);
     },
     gradable: (id) => !!gradeQuestion(model, id)?.cites.length,
     setStreetStep,

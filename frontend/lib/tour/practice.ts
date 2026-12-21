@@ -168,6 +168,54 @@ export const GROUP_NAMES: Record<string, string> = {
   design: "Design",
 };
 
+/**
+ * Why a check came back without a verdict, from the grade request's status and `error`
+ * code (backend/rune/routes/tour.py):
+ * - `gone`: 404 `unknown_card`, the question changed since the tour loaded.
+ * - `reanalyzing`: 202, the analysis is being rebuilt.
+ * - `quota`: `quota_exceeded`, today's quota is used up.
+ * - `rate`: 429 `rate_limited`, 60 checks an hour.
+ * - `unavailable`: 503 `grader_unavailable`, neither grading model answered.
+ * - `signin`: 401, the session ended.
+ * - `server`: any other error status.
+ * - `timeout`: our 45 s deadline. `network`: no response at all.
+ */
+export type GradeFailure =
+  | "gone"
+  | "reanalyzing"
+  | "quota"
+  | "rate"
+  | "unavailable"
+  | "signin"
+  | "server"
+  | "timeout"
+  | "network";
+
+/** `res` is the failed response (null when none came back). */
+export function gradeFailure(res: { status: number; code: string } | null, timedOut = false): GradeFailure {
+  if (timedOut) return "timeout";
+  if (!res) return "network";
+  if (res.code === "quota_exceeded") return "quota";
+  if (res.code === "unknown_card") return "gone";
+  if (res.code === "grader_unavailable") return "unavailable";
+  if (res.code === "rate_limited" || res.status === 429) return "rate";
+  if (res.code === "reanalyzing" || res.status === 202) return "reanalyzing";
+  if (res.status === 401) return "signin";
+  return "server";
+}
+
+/** The grader can't take answers for now, so the deck's manual tick comes back (spec §10). */
+export function graderDown(failure: GradeFailure | null): boolean {
+  return failure === "unavailable" || failure === "quota" || failure === "rate" || failure === "server"
+    || failure === "timeout" || failure === "network";
+}
+
+/** A retry could get a verdict soon (unlike a used-up quota, a rate limit or a changed question). */
+export function gradeRetryable(failure: GradeFailure | null): boolean {
+  return failure === "unavailable" || failure === "server" || failure === "timeout" || failure === "network"
+    || failure === "reanalyzing";
+}
+
 export interface GradeQuestion {
   /** The card id: `why:stop:<stop>` or `why:<deck id>`. */
   id: string;

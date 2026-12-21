@@ -20,7 +20,7 @@ import {
   roundLineSamples,
   segHitsRect,
 } from "./geometry";
-import { textW, wrap } from "./text";
+import { fitW, textW, wrap } from "./text";
 import type { Box, LinkType, NodeType, Pt, SceneNode, SceneSpec, StageFile } from "./types";
 
 /** px per plan unit handed to ELK. */
@@ -29,6 +29,8 @@ export const NODE_FONT = 14;
 export const LINE_H = 16;
 export const PILL_H = 20;
 export const PILL_FONT = 11;
+/** Widest text a pill shows, in px; longer text ends in an ellipsis (the full text is in an aria-label). */
+export const PILL_TEXT_MAX = 240;
 
 export interface BoxGeom {
   A: Pt;
@@ -122,6 +124,8 @@ export interface MapScene {
   links: Link[];
   byId: Map<string, Entity>;
   linkById: Map<string, Link>;
+  /** Laid out without ELK, which failed: rough, so the engine doesn't cache it. */
+  plain?: boolean;
 }
 
 const NODE_TYPES = new Set<NodeType>(["device", "block", "db", "service"]);
@@ -148,6 +152,18 @@ export function loadElk(): Promise<ELK> {
 
 export function specSignature(spec: SceneSpec): string {
   return JSON.stringify([spec.key, spec.spacing, spec.nodes, spec.edges]);
+}
+
+/**
+ * The entities and links of a spec without their words. Two specs with the same shape differ
+ * only in labels, tags and sizes (the prose arrived), and keep their entity and link ids.
+ */
+export function specShape(spec: SceneSpec): string {
+  return JSON.stringify([
+    spec.stage ?? null,
+    spec.nodes.map((n) => [n?.id, n?.type]),
+    spec.edges.map((e) => [e?.source, e?.target, e?.type ?? null]),
+  ]);
 }
 
 export function prepare(spec: SceneSpec): MapScene {
@@ -246,7 +262,8 @@ export function sizeEntities(P: MapScene): void {
   }
 }
 
-export async function layoutGraph(P: MapScene): Promise<void> {
+/** `alive()` false when the result comes back: someone gave up waiting, leave `P` alone. */
+export async function layoutGraph(P: MapScene, alive: () => boolean = () => true): Promise<void> {
   const sp = P.spec.spacing;
   const elk = await loadElk();
   const res = await elk.layout({
@@ -272,6 +289,7 @@ export async function layoutGraph(P: MapScene): Promise<void> {
     children: P.ents.map((e) => ({ id: e.id, width: e.s * S, height: e.s * S })),
     edges: P.links.map((l) => ({ id: l.id, sources: [l.from], targets: [l.to] })),
   });
+  if (!alive()) return;
   for (const c of res.children || []) {
     const e = P.byId.get(c.id);
     if (!e) continue;
@@ -286,6 +304,54 @@ export async function layoutGraph(P: MapScene): Promise<void> {
     const sec = "sections" in re && re.sections ? re.sections[0] : undefined;
     l.uv = sec ? [sec.startPoint, ...(sec.bendPoints || []), sec.endPoint].map((p): Pt => [p.x / S, p.y / S]) : null;
   }
+}
+
+/**
+ * The layout used when ELK can't run (its chunk didn't load, or it threw on this graph): each
+ * entity one layer right of the entity that first reaches it, sources first, columns stacked in
+ * spec order and centred; links run straight. Rough, but the map still shows.
+ */
+export function plainLayout(P: MapScene): void {
+  const sp = P.spec.spacing;
+  const out = new Map<string, string[]>();
+  const entered = new Set<string>();
+  for (const l of P.links) {
+    const list = out.get(l.from);
+    if (list) list.push(l.to);
+    else out.set(l.from, [l.to]);
+    entered.add(l.to);
+  }
+  const layer = new Map<string, number>();
+  for (const e of [...P.ents.filter((x) => !entered.has(x.id)), ...P.ents]) {
+    if (layer.has(e.id)) continue;
+    layer.set(e.id, 0);
+    const queue = [e.id];
+    for (let i = 0; i < queue.length; i++) {
+      const at = (layer.get(queue[i]) ?? 0) + 1;
+      for (const to of out.get(queue[i]) ?? []) {
+        if (layer.has(to)) continue;
+        layer.set(to, at);
+        queue.push(to);
+      }
+    }
+  }
+  const cols: Entity[][] = [];
+  for (const e of P.ents) (cols[layer.get(e.id) ?? 0] ??= []).push(e);
+  let u = 0;
+  for (const col of cols) {
+    if (!col?.length) continue;
+    const w = Math.max(...col.map((e) => e.s));
+    let v = -(col.reduce((a, e) => a + e.s, 0) + sp.nodeNode * (col.length - 1)) / 2;
+    for (const e of col) {
+      e.u = u + w / 2;
+      e.v = v + e.s / 2;
+      e.wx = e.v;
+      e.wy = e.u;
+      v += e.s + sp.nodeNode;
+    }
+    u += w + sp.layers;
+  }
+  for (const l of P.links) l.uv = null;
 }
 
 export function boxGeom(cx: number, cy: number, s: number, h: number): BoxGeom {
@@ -394,8 +460,9 @@ export function placeEntityPills(P: MapScene): void {
   const free = (r: Box, skip: number) => !obstacles.some((o, i) => i !== skip && hit(r, o)) && !placed.some((p) => hit(r, p, 3));
   P.ents.forEach((e, i) => {
     e.pill = null;
-    const text = e.pillText || e.tag;
-    if (!text) return;
+    const full = e.pillText || e.tag;
+    if (!full) return;
+    const text = fitW(full, PILL_TEXT_MAX, PILL_FONT, 600);
     const w = textW(text, PILL_FONT, 600) + 18;
     const cx = e.base[0];
     const cands: Pt[] = e.type === "device" ? [[cx, e.bottomY + 16], [cx, e.topY - 14]] : [[cx, e.topY - PILL_H * 0.75]];
@@ -466,11 +533,37 @@ export function boxOf(P: MapScene, ids?: ReadonlySet<string> | null): Box {
   ];
 }
 
-/** The whole pipeline. Needs ELK (lazy import), no DOM. */
+/** How long a map waits for ELK (its chunk, then the layout) before drawing the plain layout. */
+export const ELK_TIMEOUT_MS = 10_000;
+
+/** ELK's layout, or the plain one when ELK fails or hangs: a map always comes back. */
+async function layoutOrPlain(P: MapScene): Promise<void> {
+  let late = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const job = layoutGraph(P, () => !late);
+  job.catch(() => {}); // after a timeout its outcome no longer matters
+  try {
+    await Promise.race([
+      job,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`ELK gave no layout in ${ELK_TIMEOUT_MS} ms`)), ELK_TIMEOUT_MS);
+      }),
+    ]);
+  } catch (err) {
+    late = true;
+    console.warn("Tour map: ELK layout failed; drawing a plain layout instead", err);
+    plainLayout(P);
+    P.plain = true;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** The whole pipeline. Needs ELK (lazy import), no DOM. Without ELK it falls back to `plainLayout`. */
 export async function buildScene(spec: SceneSpec): Promise<MapScene> {
   const P = prepare(spec);
   sizeEntities(P);
-  if (P.ents.length) await layoutGraph(P);
+  if (P.ents.length) await layoutOrPlain(P);
   geometry(P);
   route(P);
   placeEntityPills(P);
