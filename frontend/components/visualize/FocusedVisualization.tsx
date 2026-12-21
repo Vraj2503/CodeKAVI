@@ -281,46 +281,6 @@ export function FocusedVisualization({
 
         <div className={`wb-viz-content ${type === "concentric_radar" ? "" : "wb-surface"}`}>
           <AnimatePresence mode="wait">
-<<<<<<< HEAD
-            {/*
-              T13: five of the six charts cost nothing but a parse, and they
-              now render on arrival — the click that used to gate them bought
-              the user nothing at exactly the moment the product is trying to
-              impress. This card survives only for the one chart that does
-              spend tokens, and it now says so instead of asking permission
-              for a reason it never gave.
-            */}
-            {state.status === "idle" && costsTokens && (
-              <motion.div
-                key="idle"
-                initial={{ opacity: 0, y: 20 }}
-                animate={{ opacity: 1, y: 0 }}
-                exit={{ opacity: 0, scale: 0.95 }}
-                className="flex flex-col items-center max-w-md text-center p-10 bg-card rounded-3xl border border-border/50 shadow-2xl"
-              >
-                <Icon size={40} className="text-primary mb-6" />
-                <h2 className="text-2xl font-bold text-foreground mb-3">
-                  {config.label}
-                </h2>
-                <p className="text-muted-foreground mb-3 leading-relaxed text-sm">
-                  {config.description}
-                </p>
-                <p className="text-muted-foreground/80 mb-8 text-xs leading-relaxed">
-                  This is the one view that calls a language model, so it runs
-                  only when you ask. The result is cached afterwards.
-                </p>
-                <button
-                  onClick={onGenerate}
-                  className="px-8 py-3.5 rounded-xl text-sm font-bold bg-foreground text-background transition-colors duration-300 hover:bg-foreground/90  active:scale-95 flex items-center gap-2"
-                >
-                  <Icon size={18} />
-                  Generate Visualization
-                </button>
-              </motion.div>
-            )}
-
-=======
->>>>>>> de2413d44c88c2babfb85e20c381c93bb4af7611
             {/* Auto-rendering types skip idle entirely — showing a card for the
                 ~200ms before generate() lands would be a flash of a control the
                 user never needs to touch. */}
