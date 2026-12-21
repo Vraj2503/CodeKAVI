@@ -11,7 +11,7 @@
 
 import { Suspense, useEffect } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
-import { Loader2 } from "lucide-react";
+import { TwinOrbit } from "@/components/twin-orbit";
 import { LoginForm } from "@/components/ui/login-form";
 import { Mark } from "@/components/shell/AppRail";
 import ThemeSwitch from "@/components/ui/theme-switch";
@@ -189,7 +189,7 @@ function LoginContent() {
 function Splash() {
   return (
     <div className="grid h-dvh w-screen place-items-center bg-background">
-      <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />
+      <TwinOrbit data-content-loader className="size-2 text-muted-foreground" />
     </div>
   );
 }

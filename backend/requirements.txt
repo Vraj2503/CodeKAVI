@@ -298,7 +298,7 @@ uuid-utils==0.17.0
     #   langsmith
 uvicorn[standard]==0.30.6
     # via -r requirements.in
-uvloop==0.22.1
+uvloop==0.22.1; sys_platform != "win32" and sys_platform != "cygwin" and platform_python_implementation == "CPython"
     # via uvicorn
 watchfiles==1.2.0
     # via uvicorn

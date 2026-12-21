@@ -1,14 +1,13 @@
 "use client";
 
-import { useMemo } from "react";
-import type { RadarModule, RadarData, RadarTier, ColorMode, SizeMode } from "./types";
+import type { RadarModule, RadarTier, ColorMode, SizeMode } from "./types";
 
 // Risk tier colors (same as mockup)
 const RISK_COLORS = {
-  low: "#10b981",    // CC < 15
-  med: "#f59e0b",    // 15 <= CC < 30
-  high: "#f97316",   // 30 <= CC < 50
-  crit: "#ef4444",   // CC >= 50
+  low: "#6CC3A5",    // CC < 15
+  med: "#E9B16B",    // 15 <= CC < 30
+  high: "#D78F60",   // 30 <= CC < 50
+  crit: "#F08368",   // CC >= 50
 } as const;
 
 export function riskColor(cc: number): string {
@@ -100,3 +99,10 @@ export function getConnected(
 }
 
 export { RISK_COLORS };
+
+/** Rank the actual hotspot flags, falling back to the highest measured complexity. */
+export function rankRadarModules(modules: RadarModule[]): { hotspots: RadarModule[]; ranked: RadarModule[] } {
+  const ordered = [...modules].sort((a, b) => b.cc - a.cc || a.path.localeCompare(b.path));
+  const hotspots = ordered.filter(module => module.is_hotspot);
+  return { hotspots, ranked: hotspots.length ? hotspots : ordered };
+}

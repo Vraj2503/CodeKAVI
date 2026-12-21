@@ -5,12 +5,13 @@ import { RadarModule, RadarTier } from "./types";
 
 interface RadarInspectorProps {
   module: RadarModule | null;
+  inline?: boolean;
   tiers: RadarTier[];
   onClose: () => void;
   onNavigate: (moduleId: string) => void;
 }
 
-export const RadarInspector: React.FC<RadarInspectorProps> = ({ module, tiers, onClose, onNavigate }) => {
+export const RadarInspector: React.FC<RadarInspectorProps> = ({ module, tiers, onClose, onNavigate, inline = false }) => {
   const isVisible = module !== null;
   
   if (!module) {
@@ -26,11 +27,11 @@ export const RadarInspector: React.FC<RadarInspectorProps> = ({ module, tiers, o
   let riskLabelText = "Clean";
   if (module.cc >= 50) {
     riskBadgeColor = "text-red-500 border-red-500 bg-red-500/10";
-    riskLabelText = "Critical Spike";
-  } else if (module.cc >= 21) {
+    riskLabelText = "Critical";
+  } else if (module.cc >= 30) {
     riskBadgeColor = "text-orange-500 border-orange-500 bg-orange-500/10";
-    riskLabelText = "High Alert";
-  } else if (module.cc >= 11) {
+    riskLabelText = "High";
+  } else if (module.cc >= 15) {
     riskBadgeColor = "text-yellow-500 border-yellow-500 bg-yellow-500/10";
     riskLabelText = "Medium";
   }
@@ -40,13 +41,13 @@ export const RadarInspector: React.FC<RadarInspectorProps> = ({ module, tiers, o
   const dirPath = pathParts.length > 0 ? pathParts.join("/") + "/" : "";
 
   return (
-    <div className={`w-[340px] bg-card border-l border-border transform transition-transform duration-300 flex flex-col h-full absolute right-0 top-0 bottom-0 z-20 ${isVisible ? "translate-x-0" : "translate-x-full"}`}>
+    <div className={inline ? "wb-module-details flex min-h-0 flex-col overflow-hidden" : `w-[340px] bg-card border-l border-border transform transition-transform duration-300 flex flex-col h-full absolute right-0 top-0 bottom-0 z-20 ${isVisible ? "translate-x-0" : "translate-x-full"}`}>
       <div className="flex items-start justify-between p-4 border-b border-border">
-        <div className="flex-1 min-w-0 pr-4">
+        <div className="flex-1 min-w-0 pr-4" title={module.path}>
           <div className="text-[11px] text-muted-foreground font-mono truncate">{dirPath}</div>
           <div className="text-[14px] font-bold text-foreground font-mono truncate">{fileName}</div>
         </div>
-        <button onClick={onClose} className="text-muted-foreground hover:text-foreground">
+        <button aria-label="Close module details" onClick={onClose} className="text-muted-foreground hover:text-foreground">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
             <line x1="18" y1="6" x2="6" y2="18"></line>
             <line x1="6" y1="6" x2="18" y2="18"></line>
@@ -79,14 +80,14 @@ export const RadarInspector: React.FC<RadarInspectorProps> = ({ module, tiers, o
               <line x1="12" y1="9" x2="12" y2="13"></line>
               <line x1="12" y1="17" x2="12.01" y2="17"></line>
             </svg>
-            ⚠ Complexity spike detected — CC ≥ 50
+            Complexity hotspot
           </div>
         )}
 
         <div className="grid grid-cols-2 gap-3">
           <div className="bg-muted/30 border border-border rounded-md p-3">
             <div className="text-[11px] text-muted-foreground mb-1">Cyclomatic CC</div>
-            <div className={`text-[18px] font-mono font-bold ${module.cc >= 50 ? 'text-red-500' : module.cc >= 21 ? 'text-orange-500' : module.cc >= 11 ? 'text-yellow-500' : 'text-foreground'}`}>
+            <div className={`text-[18px] font-mono font-bold ${module.cc >= 50 ? 'text-red-500' : module.cc >= 30 ? 'text-orange-500' : module.cc >= 15 ? 'text-yellow-500' : 'text-foreground'}`}>
               {module.cc}
             </div>
           </div>

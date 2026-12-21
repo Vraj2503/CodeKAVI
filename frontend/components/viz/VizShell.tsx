@@ -239,6 +239,7 @@ export function VizMessage({ title, body, action, tone = "neutral" }: VizMessage
 
 export interface VizShellProps {
   canvas: VizCanvas;
+  hideZoom?: boolean;
   zoom: VizZoom;
   /**
    * Per-node keyboard traversal (T12). When supplied, arrows walk the chart's
@@ -276,6 +277,7 @@ export interface VizShellProps {
 
 export function VizShell({
   canvas,
+  hideZoom = false,
   zoom,
   nav,
   label,
@@ -359,7 +361,7 @@ export function VizShell({
           <div className="export-hide absolute bottom-3 left-3 z-10">{insetLegend}</div>
         )}
 
-        <ZoomCluster zoom={zoom} />
+        {!hideZoom && <ZoomCluster zoom={zoom} />}
         {overlay}
       </div>
 

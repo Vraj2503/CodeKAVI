@@ -17,6 +17,7 @@ import { useParams, usePathname, useRouter } from "next/navigation";
 import Link from "next/link";
 import { ArrowLeft, LogIn, RefreshCw, WifiOff } from "lucide-react";
 import { AnalysisProgress } from "@/components/AnalysisProgress";
+import { TwinOrbit } from "@/components/twin-orbit";
 import { useRepo } from "@/components/RepoProvider";
 import { persistAnalyzedRepo } from "@/lib/sessions";
 import type { AnalyzeResponse } from "@/lib/api";
@@ -150,7 +151,7 @@ function ResolvingState({ reanalyzing }: { reanalyzing: boolean }) {
 
   return (
     <div className="flex flex-1 flex-col items-center justify-center gap-3 text-muted-foreground">
-      <div className="h-4 w-4 animate-spin rounded-full border-2 border-foreground/25 border-t-foreground" />
+      <TwinOrbit data-content-loader className="my-3 size-2" />
       {/* When the backend answers 202 we know exactly what the wait is for,
           so say it. A generic "loading" during a two-minute rebuild is what
           made this look like a hang. */}

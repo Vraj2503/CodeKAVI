@@ -50,7 +50,7 @@ export async function exportAsPng(
 ): Promise<void> {
   // Use a dark background to blend nicely, maintaining WySiWyg from screen
   const dataUrl = await toPng(container, {
-    backgroundColor: '#060B18', // Match the CodeKAVI dark theme bg
+    backgroundColor: container.closest(".workbench") ? getComputedStyle(container).getPropertyValue("--wb-inset").trim() : "#060B18", // Match the CodeKAVI dark theme bg
     pixelRatio: 2, // High DPI
     filter: filterUiElements,
   });
@@ -66,7 +66,7 @@ export async function exportAsSvg(
   filename = "visualization.svg"
 ): Promise<void> {
   const dataUrl = await toSvg(container, {
-    backgroundColor: '#060B18', // Match the CodeKAVI dark theme bg
+    backgroundColor: container.closest(".workbench") ? getComputedStyle(container).getPropertyValue("--wb-inset").trim() : "#060B18", // Match the CodeKAVI dark theme bg
     filter: filterUiElements,
   });
   downloadDataUrl(dataUrl, filename);

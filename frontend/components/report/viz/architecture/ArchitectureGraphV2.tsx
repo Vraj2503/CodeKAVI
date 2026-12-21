@@ -95,7 +95,7 @@ function ArchitectureGraphCanvas({ data }: { data: ArchitectureGraphData }) {
   if (error) return <div className="flex h-full items-center justify-center p-6 text-sm text-destructive">{error}</div>;
 
   return (
-    <div className="relative h-full min-h-[560px] w-full overflow-hidden rounded-xl border border-border bg-background">
+    <div className="architecture-chart relative h-full min-h-[560px] w-full overflow-hidden rounded-xl border border-border bg-background">
       <div className="absolute left-4 top-4 z-10 rounded-md border border-border bg-background/90 px-3 py-2 text-xs text-muted-foreground shadow-sm backdrop-blur">
         {summary}. Select a capability for evidence.
       </div>

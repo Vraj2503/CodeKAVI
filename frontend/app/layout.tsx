@@ -1,4 +1,6 @@
 import type { Metadata } from "next";
+import { Suspense } from "react";
+import { NavigationLoader } from "@/components/NavigationLoader";
 import {
   Bricolage_Grotesque,
   Geist,
@@ -92,6 +94,9 @@ export default function RootLayout({
               }}
             />
             {children}
+            <Suspense fallback={null}>
+              <NavigationLoader />
+            </Suspense>
           </AuthProvider>
         </ThemeProvider>
       </body>

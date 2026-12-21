@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useMemo, useCallback } from "react";
+import React, { useMemo } from "react";
 import { inkDimVar } from "@/lib/viz/tokens";
 import type { RadarModule, RadarTier, ColorMode, SizeMode } from "../types";
 import { nodeColor, nodeRadius, labelPosition, textAnchor, getConnected, riskColor } from "../useRadarLayout";
@@ -87,6 +87,10 @@ export const ModuleNodes = React.memo(function ModuleNodes({
             onMouseLeave={() => onHover(null)}
             onClick={() => onSelect(selectedId === mod.id ? null : mod.id)}
             onKeyDown={handleKeyDown}
+            onFocus={() => onHover(mod.id)}
+            onBlur={() => onHover(null)}
+            aria-pressed={selectedId === mod.id}
+            data-active={activeId === mod.id}
             role="button"
             tabIndex={0}
             aria-label={`${mod.path}, Complexity ${mod.cc}`}
@@ -114,7 +118,7 @@ export const ModuleNodes = React.memo(function ModuleNodes({
             {/* CC Badge */}
             <text
               y={fontSize * 0.35}
-              fill="#fff"
+              fill="#172423"
               fontSize={fontSize}
               fontWeight="bold"
               textAnchor="middle"
@@ -129,6 +133,7 @@ export const ModuleNodes = React.memo(function ModuleNodes({
                 x={lx - mod.x}
                 y={ly - mod.y}
                 fill={inkDimVar()}
+                className="radar-file-label"
                 fontSize={11}
                 textAnchor={anchor}
                 paintOrder="stroke fill"

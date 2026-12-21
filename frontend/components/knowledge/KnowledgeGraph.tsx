@@ -67,7 +67,7 @@ function KnowledgeGraphInner({
   }, []);
 
   const { resolvedTheme } = useTheme();
-  const colorMode = resolvedTheme === "light" ? "light" : "dark";
+  const colorMode = typeof document !== "undefined" && document.querySelector(".workbench") ? "dark" : resolvedTheme === "light" ? "light" : "dark";
 
   const { layout, isLayingOut } = useKnowledgeLayout(payload);
 

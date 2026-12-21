@@ -1,5 +1,7 @@
 "use client";
 
+import { TwinOrbit } from "@/components/twin-orbit";
+
 import "@xyflow/react/dist/style.css";
 import {
   useCallback,
@@ -19,7 +21,7 @@ import {
   type EdgeTypes,
   type NodeMouseHandler,
 } from "@xyflow/react";
-import { useTheme } from "@/components/ui/theme-provider";
+
 import { useRepo } from "@/components/RepoProvider";
 import { useRepoGraph } from "@/hooks/useRepoGraph";
 import { FailureState } from "@/components/FailureState";
@@ -91,8 +93,8 @@ function GraphCanvasInner({ repoId }: GraphCanvasProps) {
   // own light-only default theme and doesn't read the app's CSS class — without
   // this it renders near-invisible on the dark surface (review: zoom controls
   // disappear in dark mode).
-  const { resolvedTheme } = useTheme();
-  const colorMode = resolvedTheme === "light" ? "light" : "dark";
+
+  const colorMode = "dark";
 
   // ELK stage 1 (per layer) and stage 2 (per expanded container) results,
   // cached for the lifetime of this payload — cheap since a repo's layout
@@ -355,7 +357,8 @@ function GraphCanvasInner({ repoId }: GraphCanvasProps) {
 
   if (status === "loading" || status === "polling") {
     return (
-      <div className="flex h-full w-full items-center justify-center text-sm text-muted-foreground">
+      <div className="flex h-full w-full flex-col items-center justify-center gap-5 text-sm text-muted-foreground">
+        <TwinOrbit data-content-loader className="size-2" />
         {status === "polling" ? "Re-analyzing repository…" : "Loading graph…"}
       </div>
     );
@@ -396,7 +399,7 @@ function GraphCanvasInner({ repoId }: GraphCanvasProps) {
   const showLargeRepoNotice = isLargeRepo && !state.activeLayerId;
 
   return (
-    <div className="flex h-full w-full">
+    <div className="wb-graph flex h-full w-full">
       {/* Canvas region: the absolutely-positioned chrome below resolves against
           this box, not the window, so it can't slide under the docked tour. */}
       <div className="relative min-w-0 flex-1">
@@ -475,7 +478,7 @@ function GraphCanvasInner({ repoId }: GraphCanvasProps) {
           </div>
         )}
         {selectedFile && !tourOpen && (
-          <div className="absolute right-3 top-3 z-10 w-80">
+          <div className="wb-graph-details absolute right-3 top-3 z-10 w-80">
             <NodePanel
               file={selectedFile}
               cycles={payload.insights.cycles}
@@ -485,7 +488,7 @@ function GraphCanvasInner({ repoId }: GraphCanvasProps) {
         )}
       </div>
       {tourOpen && (
-        <div className="h-full shrink-0" style={{ width: TOUR_WIDTH }}>
+        <div className="wb-tour h-full shrink-0" style={{ width: TOUR_WIDTH }}>
           <TourPanel
             repoId={repoId}
             mode={tourMode}

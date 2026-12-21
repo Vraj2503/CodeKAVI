@@ -728,6 +728,7 @@ export default function LandingPage() {
   const section = REPORT[tab];
 
   const selectTab = (index: number, focus = false) => {
+    if (index !== tab) window.dispatchEvent(new Event("app:tab-changed"));
     setTab(index);
     if (focus) tabRefs.current[index]?.focus();
   };

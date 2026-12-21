@@ -130,7 +130,7 @@ interface ChatPanelProps {
 export function ChatPanel({ repoData, sessionId }: ChatPanelProps) {
   const getWelcomeMsg = (): ChatMessage => ({
     role: "assistant",
-    content: `I've read **${repoData.owner}/${repoData.repo_name}** — ${repoData.total_files} source files, indexed. Ask how any part of it works and I'll answer from the files themselves.`,
+    content: `Ask about the code in **${repoData.owner}/${repoData.repo_name}**. Answers include source paths when available.`,
     timestamp: Date.now(),
   });
 
@@ -235,9 +235,9 @@ export function ChatPanel({ repoData, sessionId }: ChatPanelProps) {
   };
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col">
+    <div className="wb-chat flex min-h-0 flex-1 flex-col">
       <ScrollArea className="min-h-0 flex-1">
-        <div className="mx-auto w-full max-w-[46rem] px-6 py-8">
+        <div className="mx-auto w-full max-w-[52.5rem] px-6 py-8">
           {isLoadingHistory ? (
             <p className="py-12 text-center text-[13px] text-muted-foreground">
               Loading conversation…
@@ -247,15 +247,14 @@ export function ChatPanel({ repoData, sessionId }: ChatPanelProps) {
               {messages.map((msg, i) =>
                 msg.role === "user" ? (
                   <div key={i} className="flex justify-end">
-                    <p className="max-w-[85%] rounded-xl rounded-br-sm border border-border bg-muted px-4 py-2.5 text-[14px] leading-relaxed">
+                    <p className="max-w-[85%] rounded-2xl rounded-br-sm bg-[var(--wb-message)] text-foreground px-4 py-2.5 text-[14px] leading-relaxed">
                       {msg.content}
                     </p>
                   </div>
                 ) : (
-                  <div key={i} className="animate-rise">
+                  <div key={i} className="min-w-0">
                     <div className="mb-2 flex items-center gap-2">
-                      <span className="h-1.5 w-1.5 rounded-full bg-signal" />
-                      <span className="eyebrow">Rune</span>
+                      <span className="text-xs font-medium text-muted-foreground">Rune</span>
                     </div>
                     <div className={cn("text-[14px]", PROSE)}>
                       <ReactMarkdown components={markdownComponents}>
@@ -280,13 +279,12 @@ export function ChatPanel({ repoData, sessionId }: ChatPanelProps) {
           {/* Starters — only while the conversation is still empty. */}
           {!isLoadingHistory && messages.length === 1 && !isLoading && (
             <div className="mt-8 flex flex-wrap gap-2">
-              {starters.map((starter, i) => (
+              {starters.map((starter) => (
                 <button
                   key={starter}
                   type="button"
                   onClick={() => ask(starter)}
-                  style={{ animationDelay: `${i * 40}ms` }}
-                  className="press animate-rise rounded-full border border-border bg-card px-3 py-1.5 text-[12.5px] text-muted-foreground transition-colors duration-150 ease-out hover:border-foreground/25 hover:text-foreground"
+                  className="press rounded-full border border-border bg-card px-3 py-1.5 text-[12.5px] text-muted-foreground transition-colors duration-150 ease-out hover:border-foreground/25 hover:text-foreground"
                 >
                   {starter}
                 </button>
@@ -299,12 +297,12 @@ export function ChatPanel({ repoData, sessionId }: ChatPanelProps) {
       </ScrollArea>
 
       {/* ── Composer ── */}
-      <div className="flex-shrink-0 border-t border-border bg-background/80 backdrop-blur-md">
-        <div className="mx-auto w-full max-w-[46rem] px-6 py-4">
+      <div className="flex-shrink-0">
+        <div className="mx-auto w-full max-w-[52.5rem] px-6 py-4">
           <form
             onSubmit={handleSubmit}
             className={cn(
-              "relative rounded-lg border border-border bg-card",
+              "relative rounded-3xl border border-border bg-background",
               "transition-[border-color,box-shadow] duration-200 ease-out",
               "focus-within:border-signal/50 focus-within:ring-4 focus-within:ring-signal/10",
             )}
@@ -327,14 +325,14 @@ export function ChatPanel({ repoData, sessionId }: ChatPanelProps) {
               placeholder={`Ask about ${repoData.repo_name}…`}
               disabled={isLoading}
               rows={1}
-              className="w-full resize-none overflow-hidden bg-transparent py-3 pl-3.5 pr-12 text-[14px] leading-relaxed placeholder:text-muted-foreground/70 focus:outline-none"
+              className="w-full resize-none overflow-hidden bg-transparent py-3 pl-3.5 pr-16 text-[15px] leading-relaxed placeholder:text-muted-foreground/70 focus:outline-none"
             />
             <button
               type="submit"
               disabled={!input.trim() || isLoading}
               aria-label="Send"
               className={cn(
-                "press absolute bottom-2 right-2 grid h-8 w-8 place-items-center rounded-md",
+                "press absolute bottom-2 right-2 grid h-10 w-10 place-items-center rounded-full",
                 "bg-foreground text-background transition-[background-color,opacity] duration-150 ease-out",
                 "hover:bg-foreground/88 disabled:opacity-25",
               )}
@@ -347,9 +345,6 @@ export function ChatPanel({ repoData, sessionId }: ChatPanelProps) {
             <Kbd>↵</Kbd> to send
             <span className="text-border">·</span>
             <Kbd>⇧↵</Kbd> for a new line
-            <span className="ml-auto hidden sm:inline">
-              Answers are retrieved from source, not recalled.
-            </span>
           </p>
         </div>
       </div>
@@ -367,15 +362,15 @@ function Citations({ sources }: { sources?: ChatSource[] }) {
 
   return (
     <div className="mt-3.5 border-t border-border pt-3">
-      <span className="eyebrow">
+      <span className="text-xs text-muted-foreground">
         {unique.length} source{unique.length === 1 ? "" : "s"}
       </span>
-      <ul className="mt-2 flex flex-wrap gap-1.5">
+      <ul className="mt-2 grid gap-1">
         {unique.map((source) => (
           <li key={source.file_path}>
             <span
               title={source.file_path}
-              className="inline-block max-w-[22rem] truncate rounded border border-border bg-card px-2 py-1 font-mono text-[11px] text-muted-foreground"
+              className="block break-all font-mono text-xs text-muted-foreground"
             >
               {source.file_path}
             </span>

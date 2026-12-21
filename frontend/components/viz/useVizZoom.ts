@@ -136,14 +136,15 @@ export function useVizZoom(animate = true): VizZoom {
     }
     if (bbox.width === 0 || bbox.height === 0) return;
 
-    const w = svg.clientWidth || 800;
-    const h = svg.clientHeight || 500;
+    const viewBox = svg.hasAttribute("viewBox") ? svg.viewBox.baseVal : null;
+    const w = viewBox?.width || svg.clientWidth || 800;
+    const h = viewBox?.height || svg.clientHeight || 500;
     const scale = Math.max(
       ZOOM_MIN,
       Math.min(ZOOM_MAX, Math.min(w / bbox.width, h / bbox.height) * FIT_PADDING),
     );
-    const tx = w / 2 - scale * (bbox.x + bbox.width / 2);
-    const ty = h / 2 - scale * (bbox.y + bbox.height / 2);
+    const tx = (viewBox?.x ?? 0) + w / 2 - scale * (bbox.x + bbox.width / 2);
+    const ty = (viewBox?.y ?? 0) + h / 2 - scale * (bbox.y + bbox.height / 2);
 
     const sel = d3.select(svg);
     (shouldAnimate ? sel.transition().duration(300) : (sel as never)).call(

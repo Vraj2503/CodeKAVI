@@ -99,7 +99,8 @@ export function VisualizationPanel({ repoId }: VisualizationPanelProps) {
   const { explain, getExplanation } = useExplanation(repoId);
 
   // Controls the sliding AI Explanation right panel
-  const [isExplanationOpen, setIsExplanationOpen] = useState(false);
+  const [insightsChart, setInsightsChart] = useState<VizType | null>(null);
+  const isExplanationOpen = insightsChart === activeViz;
 
   const activeConfig =
     VIZ_CONFIG.find((c) => c.type === activeViz) || VIZ_CONFIG[0];
@@ -119,8 +120,9 @@ export function VisualizationPanel({ repoId }: VisualizationPanelProps) {
   return (
     <div className="flex h-full w-full bg-background">
       {/* Main Content Area */}
-      <div className="flex-1 flex bg-background relative shadow-inner">
+      <div className="flex-1 flex relative min-w-0">
         <FocusedVisualization
+          key={activeViz}
           type={activeViz}
           repoId={repoId}
           config={activeConfig}
@@ -138,12 +140,12 @@ export function VisualizationPanel({ repoId }: VisualizationPanelProps) {
               : undefined
           }
           onExplain={() => {
-            setIsExplanationOpen(true);
+            setInsightsChart(activeViz);
             explain(activeViz);
           }}
           onRegenerateExplanation={() => explain(activeViz, true)}
           isExplanationOpen={isExplanationOpen}
-          toggleExplanation={() => setIsExplanationOpen(!isExplanationOpen)}
+          toggleExplanation={() => setInsightsChart(isExplanationOpen ? null : activeViz)}
         />
       </div>
     </div>

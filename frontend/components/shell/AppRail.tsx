@@ -1,162 +1,71 @@
 "use client";
 
-/**
- * The rail — the app's one fixed piece of furniture.
- *
- * Navigation used to live in a 2×2 grid of text tabs inside the same panel
- * that held the repo form, the stats and the file tree, so "where am I" and
- * "what is this repo" competed for the same 320px. The rail separates them:
- * 56px that only ever answers "where am I", always in the same place, never
- * scrolling away.
- *
- * The active marker is a single absolutely-positioned bar translated to the
- * live item rather than one bar per item cross-fading. It is one compositor
- * property, it survives interruption mid-travel, and it reads as the marker
- * *moving* — which is the actual mental model of switching views.
- */
-
 import Link from "next/link";
-import { usePathname, useRouter } from "next/navigation";
-import {
-  MessagesSquare,
-  FileText,
-  ChartScatter,
-  Waypoints,
-  Plus,
-  LogOut,
-} from "lucide-react";
-import { cn } from "@/lib/utils";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
+import { MessagesSquare, FileText, ChartScatter, Waypoints, Plus, LogOut, ChevronDown, ExternalLink, X } from "lucide-react";
 import { useAuth } from "@/lib/auth-context";
-import ThemeSwitch from "@/components/ui/theme-switch";
-import {
-  Tooltip,
-  TooltipTrigger,
-  TooltipContent,
-  TooltipProvider,
-} from "@/components/ui/Tooltip";
+import { useRepo } from "@/components/RepoProvider";
+import { BrandMark } from "@/components/dashboard/Brand";
+import { VIZ_CONFIG } from "@/components/visualize/VisualizationPanel";
+import { cn } from "@/lib/utils";
+import { useRef, useState } from "react";
 
-/** Item box (40px) + gap (8px). The marker's travel is a multiple of this. */
-const ITEM_STRIDE = 48;
-
-export function AppRail({ repoId }: { repoId: string }) {
+export function AppRail({ repoId, open, onClose, onDetails, compact }: { repoId: string; open: boolean; onClose: () => void; onDetails: () => void; compact: boolean }) {
   const pathname = usePathname();
+  const params = useSearchParams();
   const router = useRouter();
   const { user, signOut } = useAuth();
-
+  const { repoData, isAnalyzing, handleAnalyze, error } = useRepo();
+  const analysisDialog = useRef<HTMLDialogElement>(null);
+  const [repoUrl, setRepoUrl] = useState("");
+  const active = pathname.split("/").pop();
+  const chart = active === "visualize" ? params.get("type") || "concentric_radar" : null;
   const views = [
+    { key: "graph", label: "Graph", icon: Waypoints },
     { key: "chat", label: "Chat", icon: MessagesSquare },
     { key: "report", label: "Report", icon: FileText },
     { key: "visualize", label: "Visualize", icon: ChartScatter },
-    { key: "graph", label: "Graph", icon: Waypoints },
-  ] as const;
-
-  const activeIndex = Math.max(
-    0,
-    views.findIndex((v) => pathname.includes(`/${v.key}`)),
-  );
-
-  const handleSignOut = async () => {
-    await signOut();
-    router.replace("/login");
-  };
-
+  ];
   return (
-    <TooltipProvider delayDuration={250} skipDelayDuration={300}>
-      <nav
-        aria-label="Views"
-        className="z-30 flex w-14 flex-shrink-0 flex-col items-center border-r border-border bg-card/60 py-3"
-      >
-        <Link
-          href="/dashboard"
-          aria-label="Rune home"
-          className="press mb-4 grid h-9 w-9 place-items-center rounded-md border border-border bg-background"
-        >
-          <Mark />
-        </Link>
-
-        <div className="relative flex flex-col gap-2">
-          {/* The marker. One element, translated. */}
-          <span
-            aria-hidden
-            className="absolute left-0 h-10 w-[2px] rounded-full bg-signal transition-transform duration-[220ms] ease-out"
-            style={{ transform: `translateY(${activeIndex * ITEM_STRIDE}px)` }}
-          />
-
-          {views.map((view) => {
-            const isActive = pathname.includes(`/${view.key}`);
-            return (
-              <Tooltip key={view.key}>
-                <TooltipTrigger asChild>
-                  <Link
-                    href={`/repo/${repoId}/${view.key}`}
-                    aria-current={isActive ? "page" : undefined}
-                    className={cn(
-                      "press grid h-10 w-10 place-items-center rounded-md",
-                      "transition-colors duration-150 ease-out",
-                      isActive
-                        ? "bg-accent text-foreground"
-                        : "text-muted-foreground hover:bg-accent/60 hover:text-foreground",
-                    )}
-                  >
-                    <view.icon size={18} strokeWidth={1.75} />
-                    <span className="sr-only">{view.label}</span>
-                  </Link>
-                </TooltipTrigger>
-                <TooltipContent side="right">{view.label}</TooltipContent>
-              </Tooltip>
-            );
-          })}
+    <>
+      {open && <button className="wb-nav-backdrop" aria-label="Close navigation" onClick={onClose} />}
+      <aside id="workbench-navigation" className={cn("wb-sidebar", open && "wb-sidebar-open", compact && "wb-sidebar-compact")} aria-label="Workbench navigation">
+        <div className="wb-brand-row">
+          <Link href="/dashboard" className="wb-brand"><BrandMark size={29} /><div>CodeKAVI<small>Workbench</small></div></Link>
         </div>
-
-        <div className="mt-auto flex flex-col items-center gap-2">
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <Link
-                href="/dashboard"
-                className="press grid h-9 w-9 place-items-center rounded-md text-muted-foreground transition-colors duration-150 ease-out hover:bg-accent/60 hover:text-foreground"
-              >
-                <Plus size={18} strokeWidth={1.75} />
-                <span className="sr-only">Analyze another repository</span>
-              </Link>
-            </TooltipTrigger>
-            <TooltipContent side="right">New analysis</TooltipContent>
-          </Tooltip>
-
-          <ThemeSwitch />
-
-          {user?.user_metadata?.avatar_url && (
-            /* eslint-disable-next-line @next/next/no-img-element */
-            <img
-              src={user.user_metadata.avatar_url}
-              alt={user.user_metadata.full_name || "Account"}
-              referrerPolicy="no-referrer"
-              className="h-7 w-7 rounded-full border border-border"
-            />
-          )}
-
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <button
-                type="button"
-                onClick={handleSignOut}
-                className="press grid h-9 w-9 place-items-center rounded-md text-muted-foreground transition-colors duration-150 ease-out hover:bg-accent/60 hover:text-foreground"
-              >
-                <LogOut size={16} strokeWidth={1.75} />
-                <span className="sr-only">Sign out</span>
-              </button>
-            </TooltipTrigger>
-            <TooltipContent side="right">Sign out</TooltipContent>
-          </Tooltip>
+        <div className="wb-repo">
+          <small>Repository</small>
+          <button onClick={() => { onClose(); onDetails(); }} className="wb-repo-name" title={repoData?.repo_name}>{repoData?.repo_name || "Repository"} <ChevronDown size={15}/></button>
+          <div className="wb-mono truncate">{repoData?.owner || "Loading…"}{repoData ? " / " + repoData.total_files + " files" : ""}</div>
+          {repoData?.github_url && <a className="wb-repo-source" href={repoData.github_url} target="_blank" rel="noreferrer">View on GitHub <ExternalLink size={12}/></a>}
         </div>
-      </nav>
-    </TooltipProvider>
+        <nav className="wb-nav" aria-label="Views">
+          {views.map(v => <div key={v.key}>
+            <div className={cn("wb-nav-row", active === v.key && "wb-nav-active")}>
+              <Link href={`/repo/${repoId}/${v.key}`} aria-current={active === v.key ? "page" : undefined} onClick={onClose}><v.icon size={18}/>{v.label}</Link>
+            </div>
+            {v.key === "visualize" && <div className="wb-chart-links">{VIZ_CONFIG.map(c => {
+              const Icon = c.icon as typeof ChartScatter;
+              return <Link key={c.type} href={`/repo/${repoId}/visualize?type=${c.type}`} aria-current={chart === c.type ? "page" : undefined} className={cn(chart === c.type && "wb-chart-active")} onClick={onClose}><Icon size={16}/>{c.label}</Link>;
+            })}</div>}
+          </div>)}
+        </nav>
+        <footer className="wb-sidebar-foot">
+          <button className="wb-new" onClick={() => analysisDialog.current?.showModal()}><Plus size={16}/> Analyze another</button>
+          <details><summary>{user?.user_metadata?.full_name || user?.email || "Account"}</summary><Link href="/dashboard">Dashboard</Link><Link href="/settings">Account settings</Link><button onClick={async () => { await signOut(); router.replace("/login"); }}><LogOut size={15}/> Sign out</button></details>
+        </footer>
+      </aside>
+      <dialog ref={analysisDialog} className="wb-analysis-dialog">
+        <form onSubmit={async event => { event.preventDefault(); if (!repoUrl.trim() || isAnalyzing) return; const data = await handleAnalyze(repoUrl.trim()); if (data) { analysisDialog.current?.close(); onClose(); router.push(`/repo/${data.repo_id}/graph`); } }}>
+          <div className="flex items-center justify-between gap-4"><h2>Analyze another repository</h2><button className="wb-capsule" type="button" aria-label="Close" onClick={() => analysisDialog.current?.close()}><X size={18}/></button></div>
+          <label htmlFor="wb-repo-url">Repository URL</label><input id="wb-repo-url" value={repoUrl} onChange={e => setRepoUrl(e.target.value)} placeholder="github.com/user/repo" required />
+          {error && <p role="alert">{error}</p>}
+          <button className="wb-capsule wb-submit" disabled={!repoUrl.trim() || isAnalyzing}>{isAnalyzing ? "Analyzing…" : "Analyze repository"}</button>
+        </form>
+      </dialog>
+    </>
   );
 }
-
-/**
- * The wordmark glyph: a bracket around a caret — "something inside the code".
- * Drawn rather than imported so it inherits `currentColor` in both themes.
- */
 export function Mark({ className }: { className?: string }) {
   /*
    * ᚱ — Raidō, the rune for "journey".

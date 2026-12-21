@@ -1,5 +1,5 @@
 "use client";
-/* eslint-disable @typescript-eslint/no-explicit-any */
+
 
 /**
  * The inspector: everything *about* the thing you are looking at, on the right,
@@ -17,12 +17,12 @@
  */
 
 import { useState, type FormEvent } from "react";
-import Link from "next/link";
-import { usePathname, useSearchParams } from "next/navigation";
+
+
 import { Loader2, Search } from "lucide-react";
 import { cn } from "@/lib/utils";
 import type { AnalyzeResponse } from "@/lib/api";
-import { VIZ_CONFIG } from "@/components/visualize/VisualizationPanel";
+
 import { useMediaQuery, NARROW_QUERY } from "@/hooks/useMediaQuery";
 import { ScrollArea } from "@/components/ui/ScrollArea";
 import { Skeleton } from "@/components/ui/Skeleton";
@@ -30,7 +30,6 @@ import { FileTree } from "@/components/ui/FileTree";
 
 interface InspectorProps {
   repoData: AnalyzeResponse | null;
-  repoId: string;
   isAnalyzing: boolean;
   onAnalyze: (url: string) => void;
   onClose: () => void;
@@ -40,22 +39,21 @@ interface InspectorProps {
 
 export function Inspector({
   repoData,
-  repoId,
   isAnalyzing,
   onAnalyze,
   onClose,
   error,
   open,
 }: InspectorProps) {
-  const pathname = usePathname();
+
   const isNarrow = useMediaQuery(NARROW_QUERY);
-  const isVisualize = pathname.includes("/visualize");
+
 
   // On a narrow viewport the panel floats over the canvas: at 375px a 320px
   // column left the chart 55px wide.
   const overlay = isNarrow;
 
-  if (!open && !overlay) return null;
+  if (!open) return null;
 
   return (
     <>
@@ -77,11 +75,7 @@ export function Inspector({
           overlay && (open ? "translate-x-0" : "translate-x-full"),
         )}
       >
-        {isVisualize ? (
-          <VizIndex repoId={repoId} />
-        ) : (
-          <RepoIndex repoData={repoData} isAnalyzing={isAnalyzing} />
-        )}
+        <RepoIndex repoData={repoData} isAnalyzing={isAnalyzing} />
 
         <AnalyzeAnother
           isAnalyzing={isAnalyzing}
@@ -193,84 +187,6 @@ function Stat({ label, value }: { label: string; value: string | number }) {
 }
 
 /* ── Visualization index ────────────────────────────────────── */
-
-function VizIndex({ repoId }: { repoId: string }) {
-  const searchParams = useSearchParams();
-  const active = searchParams.get("type") || "concentric_radar";
-
-  /*
-    Every chart is always listed, Neural Network included. Hiding it when
-    `nn_models` came back empty made the feature invisible to exactly the
-    people who needed to learn it exists, and an entry that appears for some
-    repos and not others reads as a bug rather than as a result. When there is
-    nothing to draw, the view itself says so and names which frameworks it can
-    read — same as every other chart here handles its own empty case.
-  */
-  const charts = VIZ_CONFIG;
-
-  return (
-    <ScrollArea className="min-h-0 flex-1">
-      <div className="border-b border-border p-4">
-        <h2 className="eyebrow">Charts</h2>
-      </div>
-
-      <ul>
-        {charts.map((viz) => {
-          const isActive = active === viz.type;
-          const Icon = viz.icon as any;
-          return (
-            <li key={viz.type}>
-              <Link
-                href={`/repo/${repoId}/visualize?type=${viz.type}`}
-                aria-current={isActive ? "page" : undefined}
-                className={cn(
-                  "group relative flex flex-col gap-1 border-b border-border px-4 py-3",
-                  "transition-colors duration-150 ease-out",
-                  isActive ? "bg-accent/50" : "hover:bg-accent/30",
-                )}
-              >
-                {isActive && (
-                  <span className="absolute inset-y-0 left-0 w-[2px] bg-signal" />
-                )}
-                <span className="flex items-center gap-2.5">
-                  <Icon
-                    size={15}
-                    strokeWidth={1.75}
-                    className={cn(
-                      "flex-shrink-0",
-                      isActive ? "text-signal" : "text-muted-foreground",
-                    )}
-                  />
-                  <span
-                    className={cn(
-                      "text-[13px] font-medium",
-                      isActive ? "text-foreground" : "text-muted-foreground",
-                    )}
-                  >
-                    {viz.label}
-                  </span>
-                </span>
-                {isActive && (
-                  <span className="pl-[26px] text-[12px] leading-relaxed text-muted-foreground">
-                    {viz.description}
-                  </span>
-                )}
-              </Link>
-            </li>
-          );
-        })}
-      </ul>
-
-      <p className="p-4 text-[12px] leading-relaxed text-muted-foreground">
-        Charts render as you open them. Only{" "}
-        <span className="text-foreground">Data Flow</span> and AI insights spend
-        tokens.
-      </p>
-    </ScrollArea>
-  );
-}
-
-/* ── Analyze another ────────────────────────────────────────── */
 
 function AnalyzeAnother({
   isAnalyzing,

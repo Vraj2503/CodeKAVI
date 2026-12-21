@@ -10,6 +10,7 @@ import stat
 import subprocess
 import time
 import uuid
+from sys import version_info
 
 from rune.config import CLONE_BASE_DIR
 from rune.repo_source import RepoSourceInfo
@@ -42,7 +43,14 @@ def remove_tree(path: str) -> None:
         os.chmod(target, stat.S_IWRITE)
         func(target)
 
-    shutil.rmtree(path, onexc=_clear_read_only_and_retry)
+    if version_info >= (3, 12):
+        shutil.rmtree(path, onexc=_clear_read_only_and_retry)
+        return
+
+    def _handle_legacy_error(func, target, exc_info):
+        _clear_read_only_and_retry(func, target, exc_info[1])
+
+    shutil.rmtree(path, onerror=_handle_legacy_error)
 
 
 def _discard_partial_clone(clone_path: str) -> None:

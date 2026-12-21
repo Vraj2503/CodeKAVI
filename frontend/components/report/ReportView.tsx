@@ -96,13 +96,13 @@ export function ReportView({
   }, []);
 
   return (
-    <div className="flex flex-col h-full bg-background overflow-y-auto">
+    <div className="wb-report flex flex-col h-full overflow-y-auto">
       {/* Sticky header */}
-      <div className="sticky top-0 z-10 bg-background/90 backdrop-blur-sm px-6 py-4">
+      <div className="sticky top-0 z-10 bg-card px-6 py-4">
         <div className="flex items-center justify-between mb-3">
           <div>
-            <h1 className="text-xl font-bold text-foreground">
-              Code Explanation Report
+            <h1 className="text-3xl font-semibold text-foreground">
+              Repository report
             </h1>
             {repoName && (
               <p className="text-sm text-muted-foreground">{repoName}</p>
@@ -110,32 +110,41 @@ export function ReportView({
           </div>
 
           {/* Generate / Stop / Regenerate button */}
-          {!isStreaming && !isComplete && (
+          {hasStarted && !isStreaming && !isComplete && (
             <button
               onClick={openModal}
-              className="bg-foreground hover:bg-foreground/90 text-background rounded-lg px-4 py-2 font-medium transition-colors flex items-center gap-2"
+              className="bg-foreground hover:bg-foreground/90 text-background rounded-full px-5 py-2.5 font-medium transition-colors flex items-center gap-2"
             >
-              <Telescope size={16} /> Generate Report
+              <Telescope size={16} /> Generate report
             </button>
           )}
           {isStreaming && (
             <button
               onClick={stop}
-              className="bg-destructive hover:bg-destructive/90 text-destructive-foreground rounded-lg px-4 py-2 font-medium transition-colors"
+              className="bg-destructive hover:bg-destructive/90 text-destructive-foreground rounded-full px-5 py-2.5 font-medium transition-colors"
             >
-              ⏹ Stop
+              Stop generation
             </button>
           )}
           {isComplete && !isStreaming && (
             <button
               onClick={openModal}
-              className="bg-foreground hover:bg-foreground/90 text-background rounded-lg px-4 py-2 font-medium transition-colors flex items-center gap-2"
+              className="bg-foreground hover:bg-foreground/90 text-background rounded-full px-5 py-2.5 font-medium transition-colors flex items-center gap-2"
             >
-              <Telescope size={16} /> Load AI Analysis
+              <Telescope size={16} /> Report options
             </button>
           )}
         </div>
 
+        {completedSections.length > 0 && (
+          <nav className="wb-report-nav" aria-label="Report sections">
+            {completedSections.map(name => (
+              <button key={name} className="wb-capsule" onClick={() => document.getElementById(`report-${name}`)?.scrollIntoView({ block: "start" })}>
+                {name.replaceAll("_", " ")}
+              </button>
+            ))}
+          </nav>
+        )}
         {/* Progress (only while streaming) */}
         {isStreaming && (
           <ProgressTracker
@@ -151,8 +160,8 @@ export function ReportView({
       {/* Empty state when not started */}
       {!hasStarted && !isStreaming && needsReanalysis && (
         <div className="flex-1 flex flex-col items-center justify-center text-center px-6 py-20">
-          <h2 className="text-2xl font-bold text-foreground mb-2">
-            Analysis Data Expired
+          <h2 className="text-2xl font-semibold text-foreground mb-2">
+            Analysis expired
           </h2>
           <p className="text-muted-foreground max-w-md mb-6">
             The cached analysis for this repository has expired. Please
@@ -161,10 +170,10 @@ export function ReportView({
           {onReanalyze && (
             <button
               onClick={onReanalyze}
-              className="flex items-center gap-2 px-6 py-3 rounded-xl text-sm font-semibold bg-foreground text-background hover:bg-foreground/90 active:scale-[0.98] transition-all duration-200 shadow-lg"
+              className="flex items-center gap-2 px-6 py-3 rounded-full text-sm font-semibold bg-foreground text-background hover:bg-foreground/90 active:scale-[0.98] transition-colors"
             >
               <RefreshCw size={16} />
-              Re-analyze Repository
+              Re-analyze repository
             </button>
           )}
         </div>
@@ -172,29 +181,24 @@ export function ReportView({
 
       {!hasStarted && !isStreaming && !needsReanalysis && (
         <div className="flex-1 flex flex-col items-center justify-center text-center px-6 py-20">
-          <div className="w-20 h-20 rounded-full bg-muted flex items-center justify-center mb-6">
-            <Telescope size={40} className="text-muted-foreground" />
-          </div>
-          <h2 className="text-2xl font-bold text-foreground mb-2">
-            Ready to Generate Report
+          <h2 className="text-2xl font-semibold text-foreground mb-2">
+            Ready to Generate report
           </h2>
           <p className="text-muted-foreground max-w-md mb-8">
-            Click the button below to generate a comprehensive, AI-powered
-            explanation of this repository&apos;s architecture, dependencies,
-            and data flow.
+            Generate an explanation of how this repository fits together.
           </p>
           <button
             onClick={openModal}
-            className="flex items-center gap-2 px-6 py-3 rounded-xl text-sm font-semibold bg-primary text-primary-foreground hover:bg-primary/90 active:scale-[0.98] transition-all duration-200 shadow-lg"
+            className="flex items-center gap-2 px-6 py-3 rounded-full text-sm font-semibold bg-primary text-primary-foreground hover:bg-primary/90 active:scale-[0.98] transition-colors"
           >
             <Telescope size={16} />
-            Generate Report
+            Generate report
           </button>
         </div>
       )}
 
       {/* Sections */}
-      <div className="px-6 pb-20 space-y-4">
+      <div className="mx-auto w-full max-w-[960px] px-6 pb-20 space-y-4">
         {sectionOrder.map((name) => {
           const section = sections.get(name);
           const isCompleted = completedSections.includes(name);
@@ -204,7 +208,8 @@ export function ReportView({
           return (
             <motion.div
               key={name}
-              initial={{ opacity: 0, y: 20 }}
+              id={`report-${name}`}
+              initial={{ opacity: 0 }}
               animate={{ opacity: 1, y: 0 }}
               transition={{ duration: 0.4, ease: "easeOut" }}
             >
@@ -226,6 +231,7 @@ export function ReportView({
             return (
               <motion.div
                 key={name}
+                id={`report-${name}`}
                 initial={{ opacity: 0, y: 20 }}
                 animate={{ opacity: 1, y: 0 }}
                 transition={{ duration: 0.4, ease: "easeOut" }}

@@ -27,15 +27,15 @@ export const ComplexityHull = React.memo(function ComplexityHull({
     >
       <defs>
         <radialGradient id="hull-gradient" cx="50%" cy="50%" r="50%">
-          <stop offset="0%" stopColor="rgba(239, 68, 68, 0.05)" />
-          <stop offset="100%" stopColor="rgba(239, 68, 68, 0.35)" />
+          <stop offset="0%" stopColor="rgba(207, 157, 123, 0.03)" />
+          <stop offset="100%" stopColor="rgba(207, 157, 123, 0.12)" />
         </radialGradient>
         <filter id="hull-shadow" x="-20%" y="-20%" width="140%" height="140%">
           <feDropShadow
             dx="0"
             dy="0"
             stdDeviation="8"
-            floodColor="rgba(239,68,68,0.4)"
+            floodColor="rgba(207,157,123,0.04)"
           />
         </filter>
       </defs>
@@ -43,7 +43,7 @@ export const ComplexityHull = React.memo(function ComplexityHull({
       <polygon
         points={points}
         fill="url(#hull-gradient)"
-        stroke="#ef4444"
+        stroke="#AA715C"
         strokeWidth="1.5"
         strokeDasharray="4 2"
         strokeOpacity="0.7"

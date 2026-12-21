@@ -32,7 +32,10 @@ def clone_base(tmp_path, monkeypatch):
     return tmp_path
 
 
-def test_an_old_clone_goes_entirely_read_only_git_files_included(clone_base, caplog):
+@pytest.mark.parametrize("legacy_rmtree", [False, True], ids=["native", "python311"])
+def test_an_old_clone_goes_entirely_read_only_git_files_included(clone_base, caplog, monkeypatch, legacy_rmtree):
+    if legacy_rmtree:
+        monkeypatch.setattr(cloner, "version_info", (3, 11))
     old = _clone_folder(clone_base, "demo_aaaaaaaaaaaa", age_hours=48)
     fresh = _clone_folder(clone_base, "demo_bbbbbbbbbbbb", age_hours=1)
 
@@ -85,13 +88,6 @@ def test_cleanup_repo_removes_read_only_git_files(clone_base):
     assert not os.path.exists(path)
 
 
-def test_remove_tree_still_raises_what_it_cannot_fix(tmp_path, monkeypatch):
-    target = tmp_path / "x"
-    target.mkdir()
-
-    def broken_rmtree(path, onexc):
-        onexc(os.scandir, path, FileNotFoundError(2, "gone", path))
-
-    monkeypatch.setattr(cloner.shutil, "rmtree", broken_rmtree)
+def test_remove_tree_still_raises_what_it_cannot_fix(tmp_path):
     with pytest.raises(FileNotFoundError):
-        cloner.remove_tree(str(target))
+        cloner.remove_tree(str(tmp_path / "missing"))

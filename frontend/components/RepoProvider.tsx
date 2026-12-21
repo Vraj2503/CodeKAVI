@@ -21,7 +21,7 @@ import {
   type Session,
 } from "@/lib/sessions";
 import { useAuth } from "@/lib/auth-context";
-import { matches, NARROW_QUERY } from "@/hooks/useMediaQuery";
+
 import { toast } from "sonner";
 
 /**
@@ -142,9 +142,7 @@ export function RepoProvider({ children, repoId }: RepoProviderProps) {
   // effect — this repo rejects `set-state-in-effect`, and reading the query
   // once at mount is all that's needed (`Sidebar` handles later resizes by
   // overlaying rather than by re-collapsing under the user).
-  const [sidebarCollapsed, setSidebarCollapsed] = useState(() =>
-    matches(NARROW_QUERY),
-  );
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(true);
 
   // One resolution per repo id *per identity*. The repo id alone would be
   // enough to stop StrictMode's double-invoke from spending two of the

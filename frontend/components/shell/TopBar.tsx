@@ -41,7 +41,7 @@ export function TopBar({
     "graph";
 
   return (
-    <header className="flex h-11 flex-shrink-0 items-center gap-3 border-b border-border bg-background/85 px-4 backdrop-blur-md">
+    <header className="flex h-14 flex-1 min-w-0 items-center gap-3 px-4">
       <div className="flex min-w-0 items-baseline gap-2">
         {repoData ? (
           <>
@@ -83,7 +83,7 @@ export function TopBar({
                   href={repoData.github_url}
                   target="_blank"
                   rel="noreferrer noopener"
-                  className="press grid h-8 w-8 place-items-center rounded-md text-muted-foreground transition-colors duration-150 ease-out hover:bg-accent hover:text-foreground"
+                  className="press grid h-8 w-8 place-items-center rounded-full text-muted-foreground transition-colors duration-150 ease-out hover:bg-accent hover:text-foreground"
                 >
                   <ExternalLink size={15} strokeWidth={1.75} />
                   <span className="sr-only">Open on GitHub</span>
@@ -100,7 +100,7 @@ export function TopBar({
                 onClick={onToggleInspector}
                 aria-expanded={inspectorOpen}
                 className={cn(
-                  "press grid h-8 w-8 place-items-center rounded-md transition-colors duration-150 ease-out",
+                  "press grid h-8 w-8 place-items-center rounded-full transition-colors duration-150 ease-out",
                   inspectorOpen
                     ? "text-foreground"
                     : "text-muted-foreground hover:bg-accent hover:text-foreground",
@@ -130,7 +130,7 @@ function Metric({ label, value }: { label: string; value: string | number }) {
   return (
     <span className="flex items-baseline gap-1.5">
       <span className="tnum font-mono text-[13px] text-foreground">{value}</span>
-      <span className="eyebrow">{label}</span>
+      <span className="text-xs text-muted-foreground">{label}</span>
     </span>
   );
 }

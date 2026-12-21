@@ -1,12 +1,11 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 "use client";
 
-import { useRef } from "react";
+import { useEffect, useRef } from "react";
 import dynamic from "next/dynamic";
 import Link from "next/link";
 import { motion, AnimatePresence } from "framer-motion";
 import {
-  Loader2,
   AlertCircle,
   Eye,
   EyeOff,
@@ -22,6 +21,7 @@ import { useKnowledgeGraph } from "@/hooks/useKnowledgeGraph";
 import type { VizType, KnowledgeGraphPayload } from "@/lib/api";
 import { FailureState } from "@/components/FailureState";
 import { DownloadMenu } from "./DownloadMenu";
+import { TwinOrbit } from "@/components/twin-orbit";
 
 // Lazy-load D3 viz components
 const ArchitectureGraph = dynamic(
@@ -97,9 +97,9 @@ function KnowledgeGraphViz({
 function VizSkeleton() {
   return (
     <div className="w-full h-full flex flex-col items-center justify-center">
-      <Loader2 className="w-10 h-10 text-primary animate-spin mb-4" />
-      <div className="text-muted-foreground animate-pulse">
-        Rendering Visualization...
+      <TwinOrbit data-content-loader className="size-2 text-primary mb-6" />
+      <div className="text-muted-foreground">
+        Drawing chart…
       </div>
     </div>
   );
@@ -216,40 +216,27 @@ export function FocusedVisualization({
   onRegenerateExplanation,
 }: FocusedVisualizationProps) {
   const vizContainerRef = useRef<HTMLDivElement>(null);
-  const insightsRef = useRef<HTMLDivElement>(null);
+  const insightsRef = useRef<HTMLDialogElement>(null);
   const Icon = config.icon;
 
-  // Scroll to AI Insights section smoothly
-  const scrollToInsights = () => {
-    insightsRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
-  };
+  useEffect(() => {
+    const dialog = insightsRef.current;
+    if (isExplanationOpen) dialog?.showModal();
+    else if (dialog?.open) dialog.close();
+  }, [isExplanationOpen]);
 
   const handleInsightsClick = () => {
-    if (!isExplanationOpen) {
-      // First time: trigger generation + open
-      if (explanationState.status === "idle") onExplain();
-      else toggleExplanation();
-      // Give DOM a tick to render before scrolling
-      setTimeout(scrollToInsights, 80);
-    } else {
-      toggleExplanation();
-    }
+    if (explanationState.status === "idle") onExplain();
+    else toggleExplanation();
   };
 
   return (
-    /**
-     * Outer wrapper: fills the bounded main panel but scrolls vertically.
-     * Graph section = 100% of the visible area.
-     * AI Insights section = naturally below — scroll down to reach it.
-     */
-    <div className="w-full h-full overflow-y-auto overflow-x-hidden">
-      {/* ── GRAPH SECTION — fills full visible height ───────────────────────── */}
-      <div className="relative w-full" style={{ height: "100%" }}>
-        {/* Floating Action Bar */}
+    <div className="relative h-full min-h-0 w-full">
+      <div className="wb-viz-section">
         {/* `flex-wrap` and a shrinkable title: at 375px the action buttons used
             to overflow the panel and get clipped by `overflow-hidden`, taking
             Download and AI Insights off the screen entirely. */}
-        <div className="absolute top-4 left-4 right-4 flex flex-wrap items-start justify-between gap-2 z-20 pointer-events-none">
+        <div className="wb-viz-actions flex flex-wrap items-center gap-2">
           {/* Left: title pill */}
           <div className="flex min-w-0 items-center gap-2 bg-background/90 backdrop-blur-md px-4 py-2.5 rounded-xl border border-border shadow-sm pointer-events-auto">
             <Icon size={20} className="text-primary shrink-0" />
@@ -303,7 +290,7 @@ export function FocusedVisualization({
                 <button
                   onClick={handleInsightsClick}
                   aria-label="AI Insights"
-                  className={`flex items-center gap-2 px-4 py-2.5 rounded-xl backdrop-blur-md border shadow-sm transition-all duration-200 ${
+                  className={`flex items-center gap-2 px-4 py-2.5 rounded-xl backdrop-blur-md border shadow-sm transition-colors duration-200 ${
                     isExplanationOpen
                       ? "bg-primary/10 border-primary/30 text-primary hover:bg-primary/20"
                       : "bg-background/90 border-border text-foreground hover:bg-muted"
@@ -321,11 +308,7 @@ export function FocusedVisualization({
           )}
         </div>
 
-        {/* Visualization canvas — fills the graph section, padded top so bars don't overlay nodes */}
-        {/* The action bar floats over this. It wraps to two rows below `sm`,
-            so the reserved top padding has to grow with it or the bar sits on
-            the chart. */}
-        <div className="w-full h-full flex items-center justify-center bg-muted/10 pt-28 sm:pt-16">
+        <div className={`wb-viz-content ${type === "concentric_radar" ? "" : "wb-surface"}`}>
           <AnimatePresence mode="wait">
             {/*
               T13: five of the six charts cost nothing but a parse, and they
@@ -356,7 +339,7 @@ export function FocusedVisualization({
                 </p>
                 <button
                   onClick={onGenerate}
-                  className="px-8 py-3.5 rounded-xl text-sm font-bold bg-foreground text-background transition-all duration-300 hover:bg-foreground/90 hover:shadow-lg active:scale-95 flex items-center gap-2"
+                  className="px-8 py-3.5 rounded-xl text-sm font-bold bg-foreground text-background transition-colors duration-300 hover:bg-foreground/90  active:scale-95 flex items-center gap-2"
                 >
                   <Icon size={18} />
                   Generate Visualization
@@ -385,8 +368,8 @@ export function FocusedVisualization({
                 exit={{ opacity: 0 }}
                 className="flex flex-col items-center gap-5 text-center"
               >
-                <Loader2 size={48} className="animate-spin text-primary" />
-                <p className="text-foreground font-medium animate-pulse text-lg">
+                <TwinOrbit data-content-loader className="size-3 text-primary" />
+                <p className="text-foreground font-medium text-lg">
                   Building the {config.label.toLowerCase()}…
                 </p>
                 {/* Past 12s. Saying nothing here is what makes a slow request
@@ -436,18 +419,8 @@ export function FocusedVisualization({
         </div>
       </div>
 
-      {/* ── AI INSIGHTS SECTION — lives below the graph, reachable by scrolling ── */}
-      <AnimatePresence>
-        {isExplanationOpen && (
-          <motion.div
-            ref={insightsRef}
-            key="ai-insights"
-            initial={{ opacity: 0, y: 20 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: 20 }}
-            transition={{ duration: 0.25, ease: "easeOut" }}
-            className="w-full border-t border-border/50 bg-card/95 backdrop-blur-xl"
-          >
+      <dialog ref={insightsRef} aria-label="AI Insights" className="wb-insights"
+        onCancel={event => { event.preventDefault(); toggleExplanation(); }}>
             {/* Insights header */}
             <div className="px-6 py-4 border-b border-border/50 flex items-center justify-between sticky top-0 bg-card/95 backdrop-blur-xl z-10">
               <div className="flex items-center gap-2.5">
@@ -488,32 +461,25 @@ export function FocusedVisualization({
                     <Telescope size={26} className="text-muted-foreground/50" />
                   </div>
                   <h4 className="text-foreground font-semibold text-lg mb-2">
-                    Ready to Analyze
+                    Explain this chart
                   </h4>
                   <p className="text-sm mb-8 max-w-sm leading-relaxed">
-                    Generate AI-powered insights to understand the patterns and
-                    architecture hidden in this visualization.
+                    Get an explanation of the {config.label.toLowerCase()} for this repository.
                   </p>
                   <button
                     onClick={onExplain}
-                    className="px-7 py-3 rounded-xl text-sm font-semibold bg-primary text-primary-foreground hover:bg-primary/90 shadow-lg shadow-primary/20 transition-all hover:scale-105 active:scale-95"
+                    className="px-6 py-3 rounded-full text-sm font-semibold bg-primary text-primary-foreground hover:bg-primary/90 transition-colors"
                   >
-                    Generate Insights
+                    Generate explanation
                   </button>
                 </div>
               )}
 
               {explanationState.status === "loading" && (
                 <div className="flex flex-col items-center gap-5 text-muted-foreground py-10">
-                  <div className="relative">
-                    <div className="absolute inset-0 bg-primary/20 rounded-full blur-xl animate-pulse" />
-                    <Loader2
-                      size={40}
-                      className="animate-spin text-primary relative z-10"
-                    />
-                  </div>
+                  <TwinOrbit className="my-3 size-2 text-primary" />
                   <p className="animate-pulse font-medium text-foreground text-base">
-                    Analyzing graph patterns...
+                    Reading chart data…
                   </p>
                 </div>
               )}
@@ -556,9 +522,7 @@ export function FocusedVisualization({
                   </motion.div>
                 )}
             </div>
-          </motion.div>
-        )}
-      </AnimatePresence>
+      </dialog>
     </div>
   );
 }
@@ -588,7 +552,7 @@ function renderVisualization(type: VizType, data: any, repoId: string) {
       const fallbackReason = data.meta?.fallback_reason as string | undefined;
       return (
         <div className="relative w-full h-full">
-          <RadialMindmap root={data.root || data} />
+          <RadialMindmap className="relative h-full w-full overflow-hidden rounded-lg" root={data.root || data} />
           {fallbackReason && (
             <div
               aria-label="Mind map is using a static layout"
@@ -606,9 +570,9 @@ function renderVisualization(type: VizType, data: any, repoId: string) {
       );
     }
     case "neural_network":
-      return <NeuralNetworkViz data={data} />;
+      return <NeuralNetworkViz workbench data={data} />;
     case "concentric_radar":
-      return <ConcentricRadarViz data={data} />;
+      return <ConcentricRadarViz data={data} workbench />;
     default:
       return (
         <p className="text-muted-foreground text-center py-12">

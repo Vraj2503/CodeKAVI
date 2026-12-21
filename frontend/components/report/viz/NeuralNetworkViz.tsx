@@ -306,13 +306,15 @@ function Select({
 
 // ── Main export ──────────────────────────────────────────────────────────
 interface NeuralNetworkVizProps {
+  workbench?: boolean;
   models?: NNModel[];
   data?: any; // Fallback for VizContainer data passing
 }
 
-export function NeuralNetworkViz({ models, data }: NeuralNetworkVizProps) {
+export function NeuralNetworkViz({ models, data, workbench }: NeuralNetworkVizProps) {
   // Support both direct models prop and data.models from viz pipeline
   const resolvedModels: NNModel[] = models || data?.models || [];
+  const [modelIndex, setModelIndex] = useState(0);
   const [scratch, setScratch] = useState<NNModel | null>(null);
 
   if (resolvedModels.length === 0) {
@@ -345,6 +347,24 @@ export function NeuralNetworkViz({ models, data }: NeuralNetworkVizProps) {
           <Plus className="h-3.5 w-3.5" />
           START A BLANK DIAGRAM
         </button>
+      </div>
+    );
+  }
+
+  if (workbench) {
+    const activeIndex = Math.min(modelIndex, resolvedModels.length - 1);
+    return (
+      <div className="wb-network">
+        {resolvedModels.length > 1 && (
+          <select aria-label="Neural network model" value={activeIndex} onChange={event => setModelIndex(Number(event.target.value))}>
+            {resolvedModels.map((model, index) => <option key={index} value={index}>{model.name}</option>)}
+          </select>
+        )}
+        {resolvedModels.map((model, index) => (
+          <div key={index} hidden={index !== activeIndex} className="wb-network-model">
+            <ModelFigure model={model} />
+          </div>
+        ))}
       </div>
     );
   }

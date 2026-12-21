@@ -30,12 +30,12 @@ export function NodePanel({ file, cycles, onClose }: NodePanelProps) {
   return (
     <aside
       aria-label={`details for ${file.name}`}
-      className="flex w-72 shrink-0 flex-col gap-3 border-l bg-card p-3 font-mono text-xs"
+      className="flex w-full min-w-0 flex-col gap-4 rounded-xl border border-border bg-card p-4 text-xs"
     >
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0">
-          <div className="truncate text-sm font-medium">{file.name}</div>
-          <div className="truncate text-muted-foreground" title={file.path}>
+          <div className="truncate font-mono text-sm font-medium">{file.name}</div>
+          <div className="break-all font-mono text-muted-foreground" title={file.path}>
             {file.path}
           </div>
         </div>
@@ -71,18 +71,18 @@ export function NodePanel({ file, cycles, onClose }: NodePanelProps) {
         </ul>
       )}
 
-      <dl className="flex flex-col gap-1.5 text-muted-foreground">
+      <dl className="grid gap-2 tabular-nums text-muted-foreground">
         <div className="flex justify-between">
-          <dt>imported by</dt>
+          <dt>Imported by</dt>
           <dd className="text-foreground">{file.in_degree}</dd>
         </div>
         <div className="flex justify-between">
-          <dt>imports</dt>
+          <dt>Imports</dt>
           <dd className="text-foreground">{file.out_degree}</dd>
         </div>
         {file.role_label && (
           <div className="flex justify-between gap-2">
-            <dt>role</dt>
+            <dt>Role</dt>
             <dd className="truncate text-foreground">{file.role_label}</dd>
           </div>
         )}
