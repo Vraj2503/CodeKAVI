@@ -856,6 +856,7 @@ export async function fetchVisualizationExplanation(
   repoId: string,
   vizType: string,
   refresh: boolean = false,
+  files?: VizFileFilter,
 ): Promise<ExplanationResponse> {
   if (repoId === "dev-mock-repo") {
     return new Promise((resolve) =>
@@ -878,7 +879,12 @@ export async function fetchVisualizationExplanation(
       "Content-Type": "application/json",
       ...authHeaders,
     },
-    body: JSON.stringify({ repo_id: repoId, refresh }),
+    body: JSON.stringify({
+      repo_id: repoId,
+      refresh,
+      include_tests: files?.includeTests ?? false,
+      include_docs: files?.includeDocs ?? false,
+    }),
   });
 
   if (res.status === 202) throw new ApiError(202, "re-analyzing");

@@ -2,7 +2,8 @@
 "use client";
 
 import { useState, useCallback, useRef } from "react";
-import { fetchVisualizationExplanation } from "@/lib/api";
+import { visualizationKey } from "./useVisualization";
+import { fetchVisualizationExplanation, type VizFileFilter, type VizType } from "@/lib/api";
 
 export type ExplainStatus = "idle" | "loading" | "success" | "error";
 
@@ -24,29 +25,30 @@ const INITIAL_STATE: ExplainState = {
  * Hook for on-demand visualization explanation (LLM call).
  * Completely separate from visualization data generation.
  */
-export function useExplanation(repoId: string) {
+export function useExplanation(repoId: string, files?: VizFileFilter) {
   const [cache, setCache] = useState<Map<string, ExplainState>>(new Map());
   const cacheRef = useRef(cache);
   cacheRef.current = cache;
 
   const explain = useCallback(
-    async (vizType: string, forceRefresh = false) => {
-      const existing = cacheRef.current.get(vizType);
+    async (vizType: VizType, forceRefresh = false) => {
+      const key = visualizationKey(repoId, vizType, files);
+      const existing = cacheRef.current.get(key);
       if (!forceRefresh && existing?.status === "success") return;
 
       setCache((prev) => {
         const next = new Map(prev);
-        next.set(vizType, { ...INITIAL_STATE, status: "loading" });
+        next.set(key, { ...INITIAL_STATE, status: "loading" });
         return next;
       });
 
       try {
         // T35: the backend keeps one answer per view; forcing asks it for a new one.
-        const data = await fetchVisualizationExplanation(repoId, vizType, forceRefresh);
+        const data = await fetchVisualizationExplanation(repoId, vizType, forceRefresh, files);
 
         setCache((prev) => {
           const next = new Map(prev);
-          next.set(vizType, {
+          next.set(key, {
             status: "success",
             explanation: data.explanation,
             tokensUsed: data.tokens_used,
@@ -57,7 +59,7 @@ export function useExplanation(repoId: string) {
       } catch (err: unknown) {
         setCache((prev) => {
           const next = new Map(prev);
-          next.set(vizType, {
+          next.set(key, {
             status: "error",
             explanation: null,
             tokensUsed: 0,
@@ -67,14 +69,14 @@ export function useExplanation(repoId: string) {
         });
       }
     },
-    [repoId]
+    [repoId, files]
   );
 
   const getExplanation = useCallback(
-    (vizType: string): ExplainState => {
-      return cache.get(vizType) ?? INITIAL_STATE;
+    (vizType: VizType): ExplainState => {
+      return cache.get(visualizationKey(repoId, vizType, files)) ?? INITIAL_STATE;
     },
-    [cache]
+    [cache, repoId, files]
   );
 
   return { explain, getExplanation };

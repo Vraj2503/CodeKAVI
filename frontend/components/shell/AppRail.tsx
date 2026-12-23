@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import { MessagesSquare, FileText, ChartScatter, Waypoints, Plus, LogOut, ChevronDown, ExternalLink, X } from "lucide-react";
+import { MessagesSquare, FileText, ChartScatter, Route, Waypoints, Plus, LogOut, ChevronDown, ExternalLink, X } from "lucide-react";
 import { useAuth } from "@/lib/auth-context";
 import { useRepo } from "@/components/RepoProvider";
 import { BrandMark } from "@/components/dashboard/Brand";
@@ -22,6 +22,7 @@ export function AppRail({ repoId, open, onClose, onDetails, compact }: { repoId:
   const chart = active === "visualize" ? params.get("type") || "concentric_radar" : null;
   const views = [
     { key: "graph", label: "Graph", icon: Waypoints },
+    { key: "tour", label: "Tour", icon: Route },
     { key: "chat", label: "Chat", icon: MessagesSquare },
     { key: "report", label: "Report", icon: FileText },
     { key: "visualize", label: "Visualize", icon: ChartScatter },

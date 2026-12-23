@@ -14,14 +14,14 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { render, screen, waitFor, cleanup, act } from "@testing-library/react";
 import { RepoProvider, useRepo } from "../RepoProvider";
-import { restoreRepo, type AnalyzeResponse } from "@/lib/api";
-import { getSessionByRepoId } from "@/lib/sessions";
+import { analyzeRepo, restoreRepo, type AnalyzeResponse } from "@/lib/api";
+import { getSessionByRepoId, persistAnalyzedRepo, type Session } from "@/lib/sessions";
 import { useAuth } from "@/lib/auth-context";
 
 vi.mock("@/lib/api", () => ({ restoreRepo: vi.fn(), analyzeRepo: vi.fn() }));
 vi.mock("@/lib/sessions", () => ({
   getSessionByRepoId: vi.fn(),
-  createSession: vi.fn(),
+  persistAnalyzedRepo: vi.fn(),
 }));
 vi.mock("@/lib/auth-context", () => ({ useAuth: vi.fn() }));
 vi.mock("sonner", () => ({ toast: { info: vi.fn(), error: vi.fn() } }));
@@ -45,10 +45,11 @@ function analysis(repoId = "abc123"): AnalyzeResponse {
 
 /** Renders the provider's terminal state as text so assertions read like the UI. */
 function Probe() {
-  const { repoData, unavailable, needsReanalysis } = useRepo();
+  const { repoData, unavailable, needsReanalysis, sessionId, handleAnalyze, error } = useRepo();
   if (repoData) {
     return (
-      <div data-testid="state">
+      <div data-testid="state" data-session={sessionId} data-repo={repoData.repo_id} data-error={error}>
+        <button aria-label="Analyze" onClick={() => handleAnalyze("other")} />
         data:{repoData.repo_name}
         {needsReanalysis ? ":degraded" : ""}
       </div>
@@ -96,6 +97,21 @@ afterEach(() => {
 // ── Cold load: no session metadata in this tab (the QA-002 case) ──
 
 describe("cold load", () => {
+  it("keeps the restored session when a repository switch fails", async () => {
+    mockRestore.mockResolvedValue({ status: "ok", data: analysis() });
+    mockSessionLookup.mockResolvedValue({ id: "saved" } as Session);
+    vi.mocked(analyzeRepo).mockResolvedValue(analysis("other"));
+    vi.mocked(persistAnalyzedRepo).mockRejectedValueOnce(new Error("Save failed"));
+    renderProvider();
+    await settled();
+    const probe = screen.getByTestId("state");
+    expect(probe.dataset.session).toBe("saved");
+    await act(async () => screen.getByRole("button", { name: "Analyze" }).click());
+    expect(probe.dataset.error).toBe("Save failed");
+    expect(probe.dataset.repo).toBe("abc123");
+    expect(probe.dataset.session).toBe("saved");
+  });
+
   it("restores straight from the backend cache", async () => {
     mockRestore.mockResolvedValue({ status: "ok", data: analysis() });
     renderProvider();

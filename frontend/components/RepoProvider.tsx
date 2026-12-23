@@ -16,7 +16,7 @@ import {
   type RestoreResult,
 } from "@/lib/api";
 import {
-  createSession,
+  persistAnalyzedRepo,
   getSessionByRepoId,
   type Session,
 } from "@/lib/sessions";
@@ -283,10 +283,13 @@ export function RepoProvider({ children, repoId }: RepoProviderProps) {
           setIsReanalyzing(false);
 
           if (result.status === "ok") {
+            const restoredId = stored?.sessionId ??
+              (await getSessionByRepoId(repoId).catch(() => null))?.id;
+            if (cancelled) return;
+            setSessionId(restoredId ?? null);
             setRepoData(result.data);
             setNeedsReanalysis(false);
             setUnavailable(null);
-            if (stored?.sessionId) setSessionId(stored.sessionId);
             return;
           }
 
@@ -338,25 +341,16 @@ export function RepoProvider({ children, repoId }: RepoProviderProps) {
   const handleAnalyze = useCallback(async (url: string) => {
     setIsAnalyzing(true);
     setError(null);
-    setNeedsReanalysis(false);
     try {
       const data = await analyzeRepo(url);
-      setRepoData(data);
-      setUnavailable(null);
-
-      // Create a Supabase session
-      const session = await createSession({
-        repo_id: data.repo_id,
-        repo_name: data.repo_name,
-        owner: data.owner,
-        github_url: data.github_url,
-        total_files: data.total_files,
-        total_size_formatted: data.total_size_formatted,
-        languages: data.languages,
-      });
-
-      if (session) {
+      const session = await persistAnalyzedRepo(data);
+      if (!session) throw new Error("Sign in again to save this analysis.");
+      // A different repository gets its own provider when navigation completes.
+      if (data.repo_id === repoId || !repoId) {
         setSessionId(session.id);
+        setRepoData(data);
+        setNeedsReanalysis(false);
+        setUnavailable(null);
       }
       return data;
     } catch (err: unknown) {
@@ -367,7 +361,7 @@ export function RepoProvider({ children, repoId }: RepoProviderProps) {
     } finally {
       setIsAnalyzing(false);
     }
-  }, []);
+  }, [repoId]);
 
   const handleResumeSession = useCallback((session: Session) => {
     // Try to restore full data from backend cache

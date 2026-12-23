@@ -50,7 +50,7 @@ const SLOW_MS = 12_000;
  * abort-on-repo-change — correctness does not depend on winning that race, and
  * the stray request expires on its own deadline.
  */
-const keyOf = (repoId: string, type: VizType, files?: VizFileFilter) =>
+export const visualizationKey = (repoId: string, type: VizType, files?: VizFileFilter) =>
   files
     ? `${repoId}::${type}::tests=${files.includeTests}::docs=${files.includeDocs}`
     : `${repoId}::${type}`;
@@ -78,7 +78,7 @@ export function useVisualization(repoId: string) {
   const generate = useCallback(
     async (type: VizType, forceRefresh = false, files?: VizFileFilter) => {
       // Each file filter is its own entry, so flipping the toggle back is instant.
-      const key = keyOf(repoId, type, files);
+      const key = visualizationKey(repoId, type, files);
       const existing = cache.get(key) ?? INITIAL_STATE;
       if (!forceRefresh && existing.status !== "idle") return;
 
@@ -137,7 +137,7 @@ export function useVisualization(repoId: string) {
 
   const getState = useCallback(
     (type: VizType, files?: VizFileFilter): VizState =>
-      cache.get(keyOf(repoId, type, files)) ?? INITIAL_STATE,
+      cache.get(visualizationKey(repoId, type, files)) ?? INITIAL_STATE,
     [cache, repoId],
   );
 

@@ -6,6 +6,7 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
 import { act, renderHook } from "@testing-library/react";
 import { fetchVisualization, FILE_FILTER_VIEWS } from "../api";
+import { useExplanation } from "@/hooks/useExplanation";
 import { useVisualization } from "@/hooks/useVisualization";
 
 vi.mock("../supabase", () => ({
@@ -57,6 +58,24 @@ describe("fetchVisualization file filter", () => {
   it("offers the toggle only on the views whose endpoints take the filter", () => {
     expect([...FILE_FILTER_VIEWS].sort()).toEqual(["architecture", "concentric_radar", "mindmap"]);
   });
+});
+
+it("keeps separate explanations for each chart filter", async () => {
+  const fetchMock = ok();
+  vi.stubGlobal("fetch", fetchMock);
+  const hidden = { includeTests: false, includeDocs: false };
+  const { result, rerender } = renderHook((files) => useExplanation("r1", files), {
+    initialProps: hidden,
+  });
+  await act(() => result.current.explain("mindmap"));
+  rerender(SHOW);
+  expect(result.current.getExplanation("mindmap").status).toBe("idle");
+  await act(() => result.current.explain("mindmap"));
+  expect(JSON.parse(fetchMock.mock.calls[1][1].body)).toMatchObject({
+    include_tests: true, include_docs: true,
+  });
+  rerender(hidden);
+  expect(result.current.getExplanation("mindmap").status).toBe("success");
 });
 
 describe("useVisualization with a file filter", () => {

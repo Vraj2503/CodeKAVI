@@ -20,7 +20,6 @@ import {
   type NodeMouseHandler,
 } from "@xyflow/react";
 
-import { useRepo } from "@/components/RepoProvider";
 import { useRepoGraph } from "@/hooks/useRepoGraph";
 import { FailureState } from "@/components/FailureState";
 import {
@@ -391,7 +390,7 @@ function GraphCanvasInner({ repoId }: GraphCanvasProps) {
             Laying out…
           </div>
         )}
-        {selectedFile && !tourOpen && (
+        {selectedFile && (
           <div className="wb-graph-details absolute right-3 top-3 z-10 w-80">
             <NodePanel
               file={selectedFile}
@@ -401,27 +400,6 @@ function GraphCanvasInner({ repoId }: GraphCanvasProps) {
           </div>
         )}
       </div>
-      {tourOpen && (
-        <div className="wb-tour h-full shrink-0" style={{ width: TOUR_WIDTH }}>
-          <TourPanel
-            repoId={repoId}
-            mode={tourMode}
-            onModeChange={(m) => {
-              setTourQuestion(null);
-              setTourMode(m);
-            }}
-            status={tour.status}
-            steps={tour.steps}
-            error={tour.error}
-            onClose={() => setTourOpen(false)}
-            onStepChange={handleTourStepChange}
-            deletedCount={modeTour.deletedCount}
-            activeQuestion={tourQuestion}
-            onAskQuestion={setTourQuestion}
-            onClearQuestion={() => setTourQuestion(null)}
-          />
-        </div>
-      )}
     </div>
   );
 }

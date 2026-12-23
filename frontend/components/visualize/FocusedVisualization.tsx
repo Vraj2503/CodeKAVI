@@ -254,10 +254,7 @@ export function FocusedVisualization({
                 filename={`${type}-visualization`}
               />
 
-              {/* AI Insights — scrolls page down to insights section.
-                  Backend has no explain prompt for "knowledge" (visualize.py),
-                  so the button would just 400; hide it for that type. */}
-              {type !== "knowledge" && (
+              {type !== "knowledge" && type !== "neural_network" && (
                 <button
                   onClick={handleInsightsClick}
                   aria-label="AI Insights"
