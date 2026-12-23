@@ -265,10 +265,7 @@ export async function getMessages(sessionId: string): Promise<ChatMessage[]> {
     .eq("session_id", sessionId)
     .order("created_at", { ascending: true });
 
-  if (error) {
-    console.error("Failed to fetch messages:", error);
-    return [];
-  }
+  if (error) throw error;
 
   return (data || []).map((row) => ({
     role: row.role as "user" | "assistant",
@@ -289,9 +286,7 @@ export async function saveMessage(
     sources: msg.sources || [],
   });
 
-  if (error) {
-    console.error("Failed to save message:", error);
-  }
+  if (error) throw error;
 
   // Touch the session's updated_at
   await touchSession(sessionId);

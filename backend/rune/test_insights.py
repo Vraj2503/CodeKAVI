@@ -94,9 +94,22 @@ def env(monkeypatch):
         yield cache, provider, quota
 
 
-async def _explain(cache, viz_type, refresh=False):
-    body = ExplainVizRequest(repo_id="r", refresh=refresh)
+async def _explain(cache, viz_type, refresh=False, **filters):
+    body = ExplainVizRequest(repo_id="r", refresh=refresh, **filters)
     return await explain_visualization(MagicMock(), viz_type, body, cache=cache, user_id="u")
+
+
+@pytest.mark.asyncio
+async def test_file_filter_changes_prompt_and_cache(env):
+    cache, provider, _ = env
+    record = _record()
+    record["file_profiles"].append({"path": "tests/test_api.py", "role": "test", "complexity": 99})
+    cache.set("r", record)
+    await _explain(cache, "concentric_radar")
+    await _explain(cache, "concentric_radar", include_tests=True)
+    assert "tests/test_api.py" not in provider.prompts[0]
+    assert "tests/test_api.py" in provider.prompts[1]
+    assert (await _explain(cache, "concentric_radar"))["explanation"] == "Answer 1"
 
 
 @pytest.mark.asyncio

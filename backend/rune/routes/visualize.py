@@ -1319,6 +1319,8 @@ async def visualize_radar(
 
 class ExplainVizRequest(BaseModel):
     repo_id: str
+    include_tests: bool = False
+    include_docs: bool = False
     # T35: answers are kept per analysis; true asks for a new one.
     refresh: bool = False
 
@@ -1342,6 +1344,8 @@ async def explain_visualization(
     # tokens and needs no quota; each view has its own key, so answers for two
     # views saved at once both survive (cache.update replaces only its key).
     cache_key = f"insights_{viz_type}"
+    if body.include_tests or body.include_docs:
+        cache_key += f"_tests_{int(body.include_tests)}_docs_{int(body.include_docs)}"
     cached = result.get(cache_key)
     if isinstance(cached, dict) and cached.get("explanation") and not body.refresh:
         return {"explanation": cached["explanation"], "tokens_used": 0, "model": cached.get("model"), "cached": True}
@@ -1376,14 +1380,19 @@ async def explain_visualization(
     # T35: each prompt carries what its view draws, with what each file is for (T16).
     classification = result.get("file_profiles", [])
     analysis = result.get("dep_data", {})
-    shown = [p for p in classification if p.get("path") and shown_in_views(p.get("path", ""), p.get("role"))]
+    shown = [
+        p for p in classification
+        if p.get("path") and shown_in_views(
+            p["path"], p.get("role"), include_tests=body.include_tests, include_docs=body.include_docs
+        )
+    ]
     ranked = sorted(shown, key=lambda p: -(p.get("importance_score") or 0))[:_INSIGHT_FILES]
     facts = await run_sync(cache.facts.get, facts_repo_id(result, body.repo_id), [p["path"] for p in ranked])
 
     builders = {
         "dependencies": lambda: _explain_prompt_dependencies(analysis),
         "complexity": lambda: _explain_prompt_complexity(classification),
-        "architecture": lambda: _explain_prompt_architecture(result, body.repo_id, facts),
+        "architecture": lambda: _explain_prompt_architecture(result, body, facts),
         "mindmap": lambda: _explain_prompt_mindmap(ranked, facts),
         "concentric_radar": lambda: _explain_prompt_radar(ranked, facts),
     }
@@ -1486,10 +1495,11 @@ def _explain_prompt_complexity(classification: list) -> str:
     )
 
 
-def _explain_prompt_architecture(result: dict, repo_id: str, facts: dict[str, dict]) -> str:
+def _explain_prompt_architecture(result: dict, body: ExplainVizRequest, facts: dict[str, dict]) -> str:
     """The components and links the architecture view draws, each with its main files (T35)."""
     manifest = build_architecture_manifest(
-        repo_id=repo_id,
+        repo_id=body.repo_id,
+        request_params={"include": {"tests": body.include_tests, "docs": body.include_docs}},
         dep_data=result.get("dep_data", {}),
         file_profiles=result.get("file_profiles", []),
         facts=facts,

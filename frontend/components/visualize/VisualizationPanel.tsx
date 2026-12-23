@@ -65,7 +65,9 @@ export const VIZ_CONFIG: VizConfigItem[] = [
 
 export function VisualizationPanel({ repoId }: VisualizationPanelProps) {
   const searchParams = useSearchParams();
-  const activeViz = (searchParams.get("type") as VizType) || "concentric_radar";
+  const requested = searchParams.get("type");
+  const activeConfig = VIZ_CONFIG.find((view) => view.type === requested) ?? VIZ_CONFIG[0];
+  const activeViz = activeConfig.type;
 
   const { generate, getState } = useVisualization(repoId);
 
@@ -78,14 +80,12 @@ export function VisualizationPanel({ repoId }: VisualizationPanelProps) {
         : undefined,
     [activeViz, showTestsAndDocs],
   );
-  const { explain, getExplanation } = useExplanation(repoId);
+  const { explain, getExplanation } = useExplanation(repoId, files);
 
   // Controls the sliding AI Explanation right panel
   const [insightsChart, setInsightsChart] = useState<VizType | null>(null);
   const isExplanationOpen = insightsChart === activeViz;
 
-  const activeConfig =
-    VIZ_CONFIG.find((c) => c.type === activeViz) || VIZ_CONFIG[0];
   const activeState = getState(activeViz, files);
   const activeExplanationState = getExplanation(activeViz);
 

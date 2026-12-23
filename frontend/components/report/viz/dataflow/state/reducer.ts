@@ -1,12 +1,5 @@
 // dataflow/state/reducer.ts — single source of truth for interactive state
-import type { NodeKind, EdgeKind } from "../model";
-
-export const ALL_NODE_KINDS: NodeKind[] = [
-  "start", "end", "action", "decision", "transform", "data_store",
-];
-export const ALL_EDGE_KINDS: EdgeKind[] = [
-  "http", "db", "file", "event", "internal",
-];
+import { ALL_NODE_KINDS, ALL_EDGE_KINDS, type NodeKind, type EdgeKind } from "../model";
 
 export interface DFGState {
   selected:     string | null;

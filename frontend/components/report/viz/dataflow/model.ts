@@ -464,11 +464,3 @@ export const KIND_LABEL: Record<string, string> = {
   data_store: "Data Store",
   group: "Group",
 };
-
-export const EDGE_KIND_LABEL: Record<EdgeKind, string> = {
-  http: "HTTP",
-  db: "Database",
-  file: "File",
-  event: "Event",
-  internal: "Local Flow",
-};

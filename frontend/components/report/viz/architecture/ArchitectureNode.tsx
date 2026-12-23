@@ -1,4 +1,4 @@
-import React, { useMemo } from "react";
+import { useMemo } from "react";
 import { Handle, Position, NodeProps, Node } from "@xyflow/react";
 import { ArchitectureNodeData, ArchitectureTechnology } from "./types";
 import { cn } from "@/lib/utils";

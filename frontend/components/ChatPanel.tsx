@@ -142,7 +142,11 @@ export function ChatPanel({ repoData, sessionId }: ChatPanelProps) {
   // doesn't paste it again. ChatPanel mounts only on the client, once repoData has loaded.
   const [input, setInput] = useState(() => takeChatPrefill(repoData.repo_id));
   const [isLoading, setIsLoading] = useState(false);
-  const [isLoadingHistory, setIsLoadingHistory] = useState(false);
+  const [isLoadingHistory, setIsLoadingHistory] = useState(
+    Boolean(sessionId && sessionId !== "dev-session"),
+  );
+  const [historyFailed, setHistoryFailed] = useState(false);
+  const [saveFailed, setSaveFailed] = useState(false);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
 
@@ -159,13 +163,14 @@ export function ChatPanel({ repoData, sessionId }: ChatPanelProps) {
     let ignore = false;
     const loadHistory = async () => {
       setIsLoadingHistory(true);
-      const persisted = await getMessages(sessionId);
+      const persisted = await getMessages(sessionId).catch(() => null);
       if (ignore) return;
       setMessages(
-        persisted.length > 0
+        persisted && persisted.length > 0
           ? [getWelcomeMsg(), ...persisted]
           : [getWelcomeMsg()],
       );
+      setHistoryFailed(!persisted);
       setIsLoadingHistory(false);
     };
 
@@ -181,7 +186,7 @@ export function ChatPanel({ repoData, sessionId }: ChatPanelProps) {
   }, [messages]);
 
   const ask = useCallback(async (query: string) => {
-    if (!query || isLoading) return;
+    if (!query || isLoading || isLoadingHistory) return;
 
     const userMsg: ChatMessage = {
       role: "user",
@@ -193,13 +198,16 @@ export function ChatPanel({ repoData, sessionId }: ChatPanelProps) {
     if (inputRef.current) inputRef.current.style.height = "auto";
     setIsLoading(true);
 
-    if (sessionId && sessionId !== "dev-session") {
-      saveMessage(sessionId, userMsg);
-    }
+    const persist = (message: ChatMessage) => {
+      if (sessionId && sessionId !== "dev-session") {
+        saveMessage(sessionId, message).catch(() => setSaveFailed(true));
+      }
+    };
+    persist(userMsg);
 
     const push = (msg: ChatMessage) => {
       setMessages((prev) => [...prev, msg]);
-      if (sessionId && sessionId !== "dev-session") saveMessage(sessionId, msg);
+      persist(msg);
     };
 
     try {
@@ -230,7 +238,7 @@ export function ChatPanel({ repoData, sessionId }: ChatPanelProps) {
       setIsLoading(false);
       inputRef.current?.focus();
     }
-  }, [isLoading, repoData.repo_id, sessionId]);
+  }, [isLoading, isLoadingHistory, repoData.repo_id, sessionId]);
 
   const handleSubmit = (e: FormEvent) => {
     e.preventDefault();
@@ -239,6 +247,8 @@ export function ChatPanel({ repoData, sessionId }: ChatPanelProps) {
 
   return (
     <div className="wb-chat flex min-h-0 flex-1 flex-col">
+      {historyFailed && <p role="alert">Could not load earlier messages. Reload to try again.</p>}
+      {saveFailed && <p role="alert">Some messages could not be saved. Copy them before leaving this chat.</p>}
       <ScrollArea className="min-h-0 flex-1">
         <div className="mx-auto w-full max-w-[52.5rem] px-6 py-8">
           {isLoadingHistory ? (
@@ -326,13 +336,13 @@ export function ChatPanel({ repoData, sessionId }: ChatPanelProps) {
                 }
               }}
               placeholder={`Ask about ${repoData.repo_name}…`}
-              disabled={isLoading}
+              disabled={isLoading || isLoadingHistory}
               rows={1}
               className="w-full resize-none overflow-hidden bg-transparent py-3 pl-3.5 pr-16 text-[15px] leading-relaxed placeholder:text-muted-foreground/70 focus:outline-none"
             />
             <button
               type="submit"
-              disabled={!input.trim() || isLoading}
+              disabled={!input.trim() || isLoading || isLoadingHistory}
               aria-label="Send"
               className={cn(
                 "press absolute bottom-2 right-2 grid h-10 w-10 place-items-center rounded-full",
