@@ -12,9 +12,6 @@ const LAYER_NODE_WIDTH = 260;
  * plus one text-xs line per stat. No floor: the card ends at its last stat. */
 const LAYER_CARD_CHROME = 56;
 const LAYER_STAT_ROW = 16;
-/** Overview grid gap. Wider than PORTAL_GAP: layer cards are the only thing on
- * that level, so they get room the layer view can't spare. */
-const LAYER_GRID_GAP = 48;
 export const PORTAL_NODE_WIDTH = 160;
 export const PORTAL_NODE_HEIGHT = 44;
 

@@ -1,4 +1,4 @@
-import React, { useMemo } from "react";
+import { useMemo } from "react";
 import { ArchitectureNodeData, ArchitectureDiagnostics } from "./types";
 import { ScrollArea } from "@/components/ui/ScrollArea";
 import { Network, FileCode, CheckCircle2, Sparkles } from "lucide-react";

@@ -3,7 +3,7 @@
 import React, { useMemo } from "react";
 import { edgeVar } from "@/lib/viz/tokens";
 import type { RadarEdge, RadarModule } from "../types";
-import { edgePath, getConnected } from "../useRadarLayout";
+import { edgePath } from "../useRadarLayout";
 
 interface DependencyArcsProps {
   edges: RadarEdge[];
@@ -27,11 +27,6 @@ export const DependencyArcs = React.memo(function DependencyArcs({
   }, [modules]);
 
   const activeId = hoveredId || selectedId;
-
-  const connected = useMemo(() => {
-    if (!activeId) return { inbound: new Set<string>(), outbound: new Set<string>() };
-    return getConnected(activeId, modules);
-  }, [activeId, modules]);
 
   return (
     <g className="radar-arcs">

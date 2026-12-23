@@ -1,5 +1,4 @@
 "use client";
-// dataflow/nodes/transform-node.tsx — parallelogram transform node
 import { memo } from "react";
 import type { NodeProps } from "@xyflow/react";
 import type { RFNode } from "../model";
@@ -8,8 +7,7 @@ import { DetailToggleHint, NodeHandles } from "./shared";
 
 export const TransformNode = memo(function TransformNode(props: NodeProps<RFNode>) {
   const { flow, highlight } = props.data;
-  const w = 160, h = 46, skew = 18;
-  const points = `${skew},0 ${w},0 ${w - skew},${h} 0,${h}`;
+  const w = 160, h = 46;
   return (
     <div className="relative" style={highlightToStyle(highlight)}>
       <NodeHandles />

@@ -40,12 +40,7 @@ import "./dataflow-overrides.css";
 import { Menu, Map } from "lucide-react";
 import { cn } from "@/lib/utils";
 
-import { catVar } from "@/lib/viz/tokens";
-import {
-  VizShell,
-  VizLegend,
-  type VizLegendItem,
-} from "@/components/viz/VizShell";
+import { VizShell } from "@/components/viz/VizShell";
 import { useVizCanvas } from "@/components/viz/useVizCanvas";
 import { useVizZoom } from "@/components/viz/useVizZoom";
 import { useReducedMotion } from "@/components/viz/useReducedMotion";
@@ -63,8 +58,6 @@ import {
   toRFNodes,
   toRFEdges,
   assignClosestHandles,
-  EDGE_KIND_LABEL,
-  ALL_EDGE_KINDS,
 } from "./dataflow/model";
 import { runLayout } from "./dataflow/layout";
 import { minimapNodeColor } from "./dataflow/theming";
@@ -100,21 +93,6 @@ const edgeTypes = Object.freeze({
   flow: FlowEdgeComponent,
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
 }) as Record<string, React.ComponentType<any>>;
-
-// ── Legend items ──────────────────────────────────────────────────────────────
-const NODE_LEGEND: VizLegendItem[] = [
-  { label: "Entry", color: catVar(1) },
-  { label: "Exit", color: catVar(1) },
-  { label: "Process", color: catVar(5) },
-  { label: "Transform", color: catVar(2) },
-  { label: "Data Store", color: catVar(3) },
-];
-
-const EDGE_LEGEND: VizLegendItem[] = ALL_EDGE_KINDS.map((k, i) => ({
-  label: EDGE_KIND_LABEL[k],
-  color: catVar(i),
-  shape: "line" as const,
-}));
 
 // ── Inner component (needs useReactFlow, must be inside ReactFlowProvider) ───
 

@@ -57,7 +57,7 @@ both `:root` and `.dark`; the accessor layer is `lib/viz/tokens.ts`.
 - `seqScale` / `resolve` / `inkOnFill` return a **concrete** colour, because
   they do arithmetic on the value. These are snapshots and go stale on a theme
   change, so any effect using one **must** list `useVizThemeVersion()` in its
-  deps. `TreemapViz` is the worked example.
+  deps.
 
 ### Rules
 
@@ -209,8 +209,6 @@ Every chart consumes `useReducedMotion()`. Budget:
 - On coarse pointers, **tap pins** what hover would have shown, and a background
   tap dismisses it. `mouseleave` must not clear a pinned tooltip — mobile
   browsers synthesise one right after the tap.
-- **Drill-down goes through `VizBreadcrumb`** (D5), the shared N-segment
-  control. Do not build a second bespoke back button.
 
 ---
 
@@ -295,7 +293,7 @@ as a native tooltip that fights the real one.
 - **Never alias `canvas.containerRef` into a local const.** The compiler's ref
   analysis taints the alias, and every later `canvas.*` read during render
   becomes a `react-hooks/refs` error. Write `canvas.containerRef.current`
-  inline, as `TreemapViz` does.
+  inline.
 - **Never write a ref during render.** The "latest options" pattern
   (`ref.current = options`) must go in an effect — see `useVizNodeNav`.
 - `useReducedMotion` uses `useSyncExternalStore`, not `useState` + `useEffect`:
