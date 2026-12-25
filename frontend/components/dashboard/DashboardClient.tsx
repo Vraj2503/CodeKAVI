@@ -3,17 +3,6 @@
 /**
  * The dashboard.
  *
- * Same world as the landing page — deep teal ink, bone text, clay accent,
- * Bricolage over Hanken over JetBrains Mono, pill controls, the window panel —
- * at working density rather than marketing scale. What carries over is the
- * palette, the faces, the radii and the two signature objects: the floating
- * pill header and the mono-topped panel.
- *
- * Four things a returning user needs, in the order they need them: who they
- * are, a field to point at the next repository, what they have already read,
- * and what their account allows. Profile and the field sit above the fold
- * because they are the only things here that start work.
- *
  * Each section owns its own load and its own failure. A history query having a
  * bad minute must not take the plan card with it, which is why there are two
  * independent error slots rather than one page-level one.
@@ -38,6 +27,8 @@ import { validateRepoUrl } from "@/lib/validation";
 import { useSessionVerification } from "@/hooks/useSessionVerification";
 import type { AnalyzeResponse } from "@/lib/api";
 
+import { RepositoryGraph } from "../landing/RepositoryGraph";
+import { DeleteAccount } from "./DeleteAccount";
 import { AnalyzeRepoField } from "./AnalyzeRepoField";
 import { BrandMark } from "./Brand";
 import { ErrorBoundary } from "./ErrorBoundary";
@@ -69,6 +60,7 @@ function describeAnalysisError(message: string): string {
 }
 
 export function DashboardClient({
+  userId,
   userEmail,
   userAvatarUrl,
   userFullName,
@@ -84,6 +76,7 @@ export function DashboardClient({
   const [sessionsLoading, setSessionsLoading] = useState(true);
   const [sessionsError, setSessionsError] = useState<string | null>(null);
 
+  const [accountOpen, setAccountOpen] = useState(false);
   const [showOnboarding, setShowOnboarding] = useState(isFirstTime);
 
   /*
@@ -176,7 +169,7 @@ export function DashboardClient({
   };
 
   return (
-    <div className="db">
+    <div className="db db-screen" data-account-open={accountOpen}>
       {analysisUrl && (
         <AnalysisProgress
           repoUrl={analysisUrl}
@@ -199,6 +192,11 @@ export function DashboardClient({
         <span className="db-nav__sep" aria-hidden />
         <span className="db-nav__where">dashboard</span>
 
+        <button type="button" className="db-nav__out db-account-toggle"
+          aria-expanded={accountOpen} aria-controls="dashboard-account"
+          onClick={() => setAccountOpen(!accountOpen)}>
+          {accountOpen ? "Back" : "Account"}
+        </button>
         <button type="button" className="db-nav__out" onClick={handleSignOut}>
           <LogOut size={13} aria-hidden />
           Sign out
@@ -206,17 +204,9 @@ export function DashboardClient({
       </header>
 
       <main className="db-main">
-        <section className="db-top db-in">
-          <ErrorBoundary subject="Your profile">
-            <UserProfileSection
-              email={userEmail}
-              avatarUrl={userAvatarUrl}
-              fullName={userFullName}
-            />
-          </ErrorBoundary>
-
+        <section className="db-top">
           <div className="db-action">
-            <h1 className="db-action__lead">Point Rune at a repository.</h1>
+            <h1 className="db-action__lead">Analyze a <span>repository.</span></h1>
             <AnalyzeRepoField
               onAnalyze={handleAnalyze}
               loading={analysisUrl !== null}
@@ -224,10 +214,32 @@ export function DashboardClient({
               onDismissError={() => setAnalyzeError(null)}
             />
           </div>
+          <svg className="db-branches" viewBox="0 0 360 160" aria-hidden="true" fill="none" strokeWidth="2">
+            <defs>
+              <pattern id="db-dots" width="16" height="16" patternUnits="userSpaceOnUse">
+                <circle cx="8" cy="8" r="1" fill="var(--line)" />
+              </pattern>
+            </defs>
+            <rect width="360" height="160" fill="url(#db-dots)" />
+            <path stroke="var(--acc)" d="M0 80H360" />
+            <path stroke="var(--ink)" d="M48 80C96 80 80 32 128 32H208C256 32 240 80 288 80" />
+            <path stroke="var(--amb)" d="M112 80C160 80 144 128 192 128H360" />
+            <g fill="var(--bg)" stroke="var(--acc)">
+              <circle cx="48" cy="80" r="6" />
+              <circle cx="112" cy="80" r="6" />
+              <circle cx="192" cy="80" r="6" />
+              <circle cx="288" cy="80" r="12" />
+              <circle cx="288" cy="80" r="5" fill="var(--acc)" />
+              <circle cx="144" cy="32" r="6" stroke="var(--ink)" />
+              <circle cx="208" cy="32" r="6" stroke="var(--ink)" />
+              <circle cx="208" cy="128" r="6" stroke="var(--amb)" />
+              <circle cx="272" cy="128" r="6" stroke="var(--amb)" />
+            </g>
+          </svg>
         </section>
 
         {showOnboarding && (
-          <div className="db-note db-in" role="status">
+          <div className="db-note" role="status">
             <Sparkles size={16} aria-hidden style={{ color: "var(--acc)" }} />
             <div className="db-note__body">
               <p className="db-note__t">Welcome to Rune</p>
@@ -255,14 +267,26 @@ export function DashboardClient({
               error={sessionsError}
               onRetry={retrySessions}
               onOpen={handleOpenSession}
+              onDeleted={(id) => setSessions((rows) => rows.filter((row) => row.id !== id))}
             />
           </ErrorBoundary>
 
-          <ErrorBoundary subject="Your plan">
-            <SubscriptionSection repositoriesAnalyzed={sessions.length} />
-          </ErrorBoundary>
+          <aside className="db-sidebar" id="dashboard-account">
+            <ErrorBoundary subject="Your profile">
+              <UserProfileSection
+                email={userEmail}
+                avatarUrl={userAvatarUrl}
+                fullName={userFullName}
+              />
+            </ErrorBoundary>
+            <ErrorBoundary subject="Your plan">
+              <SubscriptionSection repositoriesAnalyzed={sessionsLoading || sessionsError ? undefined : sessions.length} />
+            </ErrorBoundary>
+            <DeleteAccount userId={userId} />
+          </aside>
         </div>
       </main>
+      <div className="db-graph-corner" aria-hidden="true"><RepositoryGraph decorative /></div>
     </div>
   );
 }

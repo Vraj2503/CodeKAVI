@@ -103,7 +103,7 @@ export function AnalyzeRepoField({
           value={value}
           onChange={(e) => handleChange(e.target.value)}
           onKeyDown={handleKeyDown}
-          placeholder="Enter repository URL"
+          placeholder="GitHub URL"
           maxLength={REPO_INPUT_MAX_LENGTH}
           spellCheck={false}
           autoComplete="off"

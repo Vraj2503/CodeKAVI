@@ -53,7 +53,7 @@ export function AppRail({ repoId, open, onClose, onDetails, compact }: { repoId:
         </nav>
         <footer className="wb-sidebar-foot">
           <button className="wb-new" onClick={() => analysisDialog.current?.showModal()}><Plus size={16}/> Analyze another</button>
-          <details><summary>{user?.user_metadata?.full_name || user?.email || "Account"}</summary><Link href="/dashboard">Dashboard</Link><Link href="/settings">Account settings</Link><button onClick={async () => { await signOut(); router.replace("/login"); }}><LogOut size={15}/> Sign out</button></details>
+          <details><summary>{user?.user_metadata?.full_name || user?.email || "Account"}</summary><Link href="/dashboard">Dashboard</Link><button onClick={async () => { await signOut(); router.replace("/"); }}><LogOut size={15}/> Sign out</button></details>
         </footer>
       </aside>
       <dialog ref={analysisDialog} className="wb-analysis-dialog">
@@ -65,47 +65,5 @@ export function AppRail({ repoId, open, onClose, onDetails, compact }: { repoId:
         </form>
       </dialog>
     </>
-  );
-}
-export function Mark({ className }: { className?: string }) {
-  /*
-   * ᚱ — Raidō, the rune for "journey".
-   *
-   * Drawn as a path rather than set as the character: the glyph has to hold
-   * at 18px in a rail, and no shipped font renders Elder Futhark with stroke
-   * weights that match the UI. Drawing it also lets the descending leg carry
-   * the signal colour, so the mark states the product's one idea — a path
-   * traced through unfamiliar ground — instead of being a decorative letter.
-   */
-  return (
-    <svg
-      viewBox="0 0 20 20"
-      fill="none"
-      aria-hidden
-      className={cn("h-[18px] w-[18px] text-foreground", className)}
-    >
-      {/* Stave */}
-      <path
-        d="M5.5 3.4v13.2"
-        stroke="currentColor"
-        strokeWidth="1.6"
-        strokeLinecap="round"
-      />
-      {/* Bow */}
-      <path
-        d="M5.5 3.4h5.2a3.3 3.3 0 0 1 0 6.6H5.5"
-        stroke="currentColor"
-        strokeWidth="1.6"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-      {/* Leg — the path travelled */}
-      <path
-        d="m9.1 10 5.4 6.6"
-        stroke="hsl(var(--signal))"
-        strokeWidth="1.8"
-        strokeLinecap="round"
-      />
-    </svg>
   );
 }
