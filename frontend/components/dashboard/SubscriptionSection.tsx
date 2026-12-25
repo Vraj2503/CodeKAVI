@@ -14,8 +14,6 @@
  * bar is a promise.
  */
 
-import Link from "next/link";
-import { ChevronRight } from "lucide-react";
 import { FREE_PLAN } from "@/lib/subscription";
 
 interface SubscriptionSectionProps {
@@ -65,10 +63,6 @@ export function SubscriptionSection({
         </div>
       )}
 
-      <Link href="/settings#plan" className="db-plan__link">
-        Plan details
-        <ChevronRight size={14} aria-hidden />
-      </Link>
     </section>
   );
 }
