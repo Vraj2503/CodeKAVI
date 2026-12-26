@@ -22,7 +22,6 @@ import {
   type Session,
 } from "@/lib/sessions";
 import { describeFailure } from "@/lib/errors";
-import { normalizeRepoUrl } from "@/lib/repoUrl";
 import { validateRepoUrl } from "@/lib/validation";
 import { useSessionVerification } from "@/hooks/useSessionVerification";
 import type { AnalyzeResponse } from "@/lib/api";
@@ -43,7 +42,7 @@ interface DashboardClientProps {
   userAvatarUrl: string | null;
   userFullName: string | null;
   isFirstTime: boolean;
-  /** `?analyze=owner/repo` — handed over by the landing page. */
+  /** `?analyze=<repository address>` — handed over by the landing page. */
   initialAnalyzeUrl?: string | null;
 }
 
@@ -88,7 +87,7 @@ export function DashboardClient({
   const [analysisUrl, setAnalysisUrl] = useState<string | null>(() => {
     if (!initialAnalyzeUrl) return null;
     const result = validateRepoUrl(initialAnalyzeUrl);
-    return result.valid ? normalizeRepoUrl(result.normalized) : null;
+    return result.valid ? result.normalized : null;
   });
   const [analyzeError, setAnalyzeError] = useState<string | null>(null);
 
@@ -127,9 +126,9 @@ export function DashboardClient({
     setReload((n) => n + 1);
   };
 
-  const handleAnalyze = (normalizedRepo: string) => {
+  const handleAnalyze = (repoUrl: string) => {
     setAnalyzeError(null);
-    setAnalysisUrl(normalizeRepoUrl(normalizedRepo));
+    setAnalysisUrl(repoUrl);
   };
 
   const handleAnalysisComplete = async (data: AnalyzeResponse) => {

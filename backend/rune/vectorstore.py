@@ -292,7 +292,7 @@ class ZillizClient:
         provider = get_embedding_provider(embedding_identity, document_prefix=document_prefix)
 
         if not self.collection:
-            self.collection = self.setup_collection()
+            self.collection = await asyncio.to_thread(self.setup_collection)
 
         assert self.collection is not None
 

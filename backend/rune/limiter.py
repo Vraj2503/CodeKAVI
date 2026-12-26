@@ -1,55 +1,67 @@
 """
-rune.limiter — ASGI-native rate limiting (fastapi-limiter, Redis-backed).
+rune.limiter — rate limiting as a FastAPI dependency, counted in Redis.
 
 H-15: slowapi's `@limiter.limit(...)` decorator wraps the route function
 before Starlette's dependency-injection/ASGI machinery sees it, which is not
 officially supported for `async def` handlers — under concurrent async
 requests it can silently under-enforce limits (see slowapi issue tracker).
-fastapi-limiter instead enforces limits as a normal FastAPI dependency,
-backed by an atomic Redis Lua script (INCR + PTTL), so the check is correct
-regardless of how many requests are in flight concurrently.
+A dependency backed by an atomic Redis Lua script is correct regardless of
+how many requests are in flight concurrently. It used to be fastapi-limiter,
+which fails every request since FastAPI 0.141 changed what `app.routes` holds.
 
 Redis is optional in this deployment (mirrors the L2-cache fallback in
-cache.py): if it can't be reached at startup, rate limiting is disabled
-rather than crashing the app.
+cache.py): when it can't be reached, at startup or later, requests are
+counted in this process instead.
 """
 
 import logging
+import math
 import time
+from typing import Any
 
 from cachetools import TTLCache
-from fastapi import HTTPException, Request, Response
-from fastapi_limiter import FastAPILimiter
-from fastapi_limiter.depends import RateLimiter as _RateLimiter
+from fastapi import HTTPException, Request
+from redis.exceptions import RedisError
 
 from rune.auth import try_get_user_id
 from rune.settings import settings
 
 logger = logging.getLogger(__name__)
 
-_enabled = False
+_WINDOW_S = 60
+
+# Counts one request in its window. Returns 0 when it is within the limit, else how many ms the window has left.
+_COUNT_SCRIPT = """
+local count = redis.call('INCR', KEYS[1])
+if count == 1 then redis.call('PEXPIRE', KEYS[1], ARGV[2]) end
+if count > tonumber(ARGV[1]) then return redis.call('PTTL', KEYS[1]) end
+return 0
+"""
+
+_redis: Any = None  # the async client, once Redis has answered at startup
 
 # ponytail: per-process token bucket, not shared across workers/replicas —
 # degraded fallback only while Redis is down. Bounded (like the L1 cache in
 # cache.py) so a flood of distinct IPs/users can't grow this unbounded.
-_local_buckets: TTLCache = TTLCache(maxsize=8192, ttl=60)
+_local_buckets: TTLCache = TTLCache(maxsize=8192, ttl=_WINDOW_S)
 
 
-async def user_or_ip_identifier(request: Request) -> str:
+def _client_key(request: Request) -> str:
     """
-    M-06: the default fastapi-limiter identifier buckets purely by IP
-    (X-Forwarded-For or client.host), so a corporate NAT/shared egress IP
-    collapses many distinct users into one bucket — one tenant's traffic
-    can burn another's limit. Bucket by authenticated user_id when the
-    request carries a verified token, and fall back to IP only for routes
-    that don't require (or don't have) one.
+    M-06: bucketing purely by IP would collapse a corporate NAT's many
+    distinct users into one bucket, so one tenant's traffic could burn
+    another's limit. Bucket by authenticated user_id when the request
+    carries a verified token, and fall back to IP only for routes that
+    don't require (or don't have) one.
+
+    The path counts without its repo id: with it, every repo a user opens
+    would bring a fresh allowance of AI calls.
     """
+    repo_id = request.path_params.get("repo_id")
+    path = "/".join(part for part in request.scope["path"].split("/") if part != repo_id)
     user_id = try_get_user_id(request.headers.get("Authorization"))
-    if user_id:
-        return f"user:{user_id}:{request.scope['path']}"
-
-    ip = _client_ip(request)
-    return f"ip:{ip}:{request.scope['path']}"
+    client = f"user:{user_id}" if user_id else f"ip:{_client_ip(request)}"
+    return f"{client}:{request.method}:{path}"
 
 
 def _client_ip(request: Request) -> str:
@@ -72,47 +84,57 @@ def _client_ip(request: Request) -> str:
 
 
 async def init_limiter() -> None:
-    """Connect to Redis and initialize FastAPILimiter. Call once on app startup."""
-    global _enabled
+    """Connect to Redis. Call once on app startup."""
+    global _redis
     try:
         import redis.asyncio as aioredis
 
-        client = aioredis.from_url(settings.redis_url, encoding="utf-8", decode_responses=True)
+        # Short timeouts: every limited request waits for this before it is counted here instead.
+        client = aioredis.from_url(settings.redis_url, socket_connect_timeout=2, socket_timeout=2)
         await client.ping()
-        await FastAPILimiter.init(client, prefix="codekavi-ratelimit")
-        _enabled = True
+        _redis = client
         logger.info("Rate limiter connected to Redis")
     except Exception as e:
-        _enabled = False
-        logger.warning(f"Redis unavailable — rate limiting disabled: {e}")
+        logger.warning(f"Redis unavailable — counting requests in this process: {e}")
 
 
 async def close_limiter() -> None:
     """Release the Redis connection. Call once on app shutdown."""
-    global _enabled
-    if _enabled:
-        await FastAPILimiter.close()
-        _enabled = False
+    global _redis
+    if _redis is not None:
+        await _redis.aclose()
+        _redis = None
 
 
-class RateLimiter(_RateLimiter):
-    """fastapi-limiter's RateLimiter. Falls back to a degraded local
-    token bucket when Redis is unreachable, instead of allowing unlimited traffic."""
-
-    async def __call__(self, request: Request, response: Response):
-        if _enabled:
-            return await super().__call__(request, response)
-
-        key = await user_or_ip_identifier(request)
-        window_seconds = self.milliseconds / 1000
-        now = time.monotonic()
-        window = [t for t in _local_buckets.get(key, []) if now - t < window_seconds]
-        if len(window) >= self.times:
-            raise HTTPException(status_code=429, detail="Rate limit exceeded (degraded local limiter)")
-        window.append(now)
-        _local_buckets[key] = window
+def _count_locally(key: str, times: int) -> int:
+    """What the Redis script does, for this process only."""
+    now = time.monotonic()
+    window = [t for t in _local_buckets.get(key, []) if now - t < _WINDOW_S]
+    if len(window) >= times:
+        return math.ceil((_WINDOW_S - (now - window[0])) * 1000)
+    window.append(now)
+    _local_buckets[key] = window
+    return 0
 
 
-def per_minute(times: int) -> RateLimiter:
+def per_minute(times: int):
     """Dependency factory: `Depends(per_minute(5))` limits a route to N req/min per client."""
-    return RateLimiter(times=times, seconds=60, identifier=user_or_ip_identifier)
+
+    async def limit(request: Request) -> None:
+        key = _client_key(request)
+        try:
+            if _redis is None:
+                wait_ms = _count_locally(key, times)
+            else:
+                wait_ms = await _redis.eval(_COUNT_SCRIPT, 1, f"codekavi-ratelimit:{key}", times, _WINDOW_S * 1000)
+        except RedisError as e:
+            logger.warning(f"Rate limiter: Redis didn't answer, counting in this process: {e}")
+            wait_ms = _count_locally(key, times)
+        if wait_ms > 0:
+            raise HTTPException(
+                status_code=429,
+                detail="Too many requests. Wait a minute, then try again.",
+                headers={"Retry-After": str(math.ceil(wait_ms / 1000))},
+            )
+
+    return limit

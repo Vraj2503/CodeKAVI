@@ -50,39 +50,9 @@ export function catVar(index: number, alpha?: number): string {
   return cssVar(`viz-cat-${slot}` as VizToken, alpha);
 }
 
-/**
- * Text color for labels drawn ON a categorical fill (badges inside nodes).
- * Not the same as `inkVar()`, which is for labels on the page background.
- */
-export const catInkVar = (alpha?: number) => cssVar("viz-cat-ink", alpha);
-
 export const inkVar = (alpha?: number) => cssVar("viz-ink", alpha);
 export const inkDimVar = (alpha?: number) => cssVar("viz-ink-dim", alpha);
 export const edgeVar = (alpha?: number) => cssVar("viz-edge", alpha);
-export const surfaceVar = (alpha?: number) => cssVar("viz-surface", alpha);
-export const highlightVar = (alpha?: number) => cssVar("viz-highlight", alpha);
-
-/**
- * Semantic node/module type → categorical slot.
- *
- * Preserves the mapping the old hardcoded `TYPE_COLORS` used: module/file and
- * routes were blue, class/component and models green, function/method and
- * services purple, external/package/database/config orange, and the
- * structurally-uninteresting kinds (utils, tests, other) were plain grey.
- */
-const TYPE_SLOT: Record<string, number> = {
-  module: 0, file: 0, routes: 0,
-  class: 1, component: 1, models: 1,
-  function: 2, method: 2, services: 2,
-  external: 3, package: 3, database: 3, config: 3,
-};
-
-/** Color for a semantic node type. Unknown//structural types fall back to dim ink. */
-export function typeVar(type: string | undefined | null): string {
-  if (!type) return inkDimVar();
-  const slot = TYPE_SLOT[type.toLowerCase()];
-  return slot == null ? inkDimVar() : catVar(slot);
-}
 
 /* ── Concrete resolution (only when you need the numbers) ─── */
 

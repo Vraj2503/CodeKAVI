@@ -9,6 +9,8 @@ services:
     environment:
       - GROQ_API_KEY=${GROQ_API_KEY}
       - GEMINI_API_KEY=${GEMINI_API_KEY}
+      - CLOUDFLARE_ACCOUNT_ID=${CLOUDFLARE_ACCOUNT_ID}
+      - CLOUDFLARE_API_TOKEN=${CLOUDFLARE_API_TOKEN}
       - ZILLIZ_URI=${ZILLIZ_URI}
       - ZILLIZ_API_KEY=${ZILLIZ_API_KEY}
       - REDIS_URL=redis://redis:6379/0
@@ -16,10 +18,10 @@ services:
       - SUPABASE_SERVICE_KEY=${SUPABASE_SERVICE_KEY}
       - SUPABASE_JWT_SECRET=${SUPABASE_JWT_SECRET}
       - CORS_ORIGINS=http://localhost:3000,http://frontend:3000
+      - METRICS_TOKEN=${METRICS_TOKEN:-}
     depends_on:
       - redis
     volumes:
-      - backend-reports:/app/output/reports
       - backend-clones:/app/cloned_repos
 
   frontend:
@@ -28,9 +30,11 @@ services:
       # and .env out of the image (from the repo root it didn't apply).
       context: ./frontend
       dockerfile: Dockerfile
-      # Next.js writes NEXT_PUBLIC_* into the bundle during `next build`, so they
-      # go in as build args; the runtime `environment:` below comes too late.
+      # Next.js writes NEXT_PUBLIC_* into the bundle and the /api proxy's target into its
+      # routes during `next build`, so they go in as build args; the runtime `environment:`
+      # below comes too late (only /api/analyze/stream reads BACKEND_URL then).
       args:
+        BACKEND_URL: http://backend:8000
         NEXT_PUBLIC_SUPABASE_URL: ${NEXT_PUBLIC_SUPABASE_URL}
         NEXT_PUBLIC_SUPABASE_ANON_KEY: ${NEXT_PUBLIC_SUPABASE_ANON_KEY}
     container_name: rune-frontend
@@ -47,12 +51,10 @@ services:
   redis:
     image: redis:7-alpine
     container_name: rune-redis
-    ports:
-      - "6379:6379"
+    # No `ports`: it has no password, and only the backend needs it, over Compose's own network.
     volumes:
       - redis-data:/data
 
 volumes:
-  backend-reports:
   backend-clones:
   redis-data:

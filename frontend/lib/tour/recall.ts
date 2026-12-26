@@ -90,10 +90,6 @@ export function nextDue(store: RecallStore, now: number = Date.now()): number | 
   return ds.length ? Math.min(...ds) : null;
 }
 
-export function learnedCount(store: RecallStore): number {
-  return Object.values(store.cards).filter((c) => c.box >= 3).length;
-}
-
 export function dayLabel(ms: number, now: number = Date.now()): string {
   const a = new Date(now);
   a.setHours(0, 0, 0, 0);

@@ -5,10 +5,9 @@ import logging
 import pytest
 from fastapi import HTTPException
 
-from rune import fingerprint, session
+from rune import session
 from rune.cache import AnalysisCache
 from rune.fact_store import FACTS_TABLE, MAX_SYMBOLS_PER_FILE, FactStore, facts_repo_id, shape_file_facts
-from rune.fingerprint import ChangeClassification
 from rune.routes import analyze as analyze_routes
 from rune.traverser import traverse_repo
 
@@ -248,7 +247,7 @@ def _repo(tmp_path, name: str) -> str:
 
 @pytest.mark.asyncio
 async def test_the_pipeline_saves_each_files_facts(tmp_path, monkeypatch):
-    monkeypatch.setattr(fingerprint, "save_fingerprints", lambda *a, **k: None)
+    monkeypatch.setattr(analyze_routes, "save_fingerprints", lambda *a, **k: None)
     root = _repo(tmp_path, f"demo_{REPO}")
     repo_data = traverse_repo(root)
     contents = {f.path: f.content for f in repo_data.files if f.content is not None}
@@ -263,9 +262,7 @@ async def test_the_pipeline_saves_each_files_facts(tmp_path, monkeypatch):
         repo_data,
         contents,
         {},
-        ChangeClassification.FULL_UPDATE,
         cache,
-        "user-a",
     ):
         if stage == "__result__":
             result = data
@@ -273,7 +270,7 @@ async def test_the_pipeline_saves_each_files_facts(tmp_path, monkeypatch):
 
     # Never on the record: chat loads the whole record on every cache miss (P3-2).
     assert result is not None
-    assert not any("purpose" in profile for profile in result.file_profiles_dicts)
+    assert not any("purpose" in profile.model_dump() for profile in result.file_profiles)
 
     facts = cache.facts.get(REPO, ["app/main.py", "app/util.py"])
     assert facts["app/main.py"]["purpose"] == "Starts the demo server."

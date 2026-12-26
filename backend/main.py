@@ -6,6 +6,7 @@ This file only wires up the app, middleware, health check, and lifespan.
 """
 
 import asyncio
+import logging
 import os
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
@@ -14,25 +15,39 @@ from dotenv import load_dotenv
 from fastapi import Depends, FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 
+from rune.auth import require_metrics_token
 from rune.cache import AnalysisCache
-from rune.cloner import MAX_REPO_AGE_HOURS, cleanup_old_repos
+from rune.cloner import cleanup_old_repos
 from rune.limiter import close_limiter, init_limiter, per_minute
 from rune.logging_config import RequestIDMiddleware, setup_logging
 from rune.routes import api_router
 from rune.settings import parsed_cors_origins, settings
 from rune.task_registry import BackgroundTaskRegistry
 from rune.utils import current_cpu_executor, current_io_executor, run_sync
+from rune.vector_reclaim import delete_unlisted_fingerprints
 
 # Setup logging immediately before other modules log anything
 setup_logging()
 load_dotenv()
+logger = logging.getLogger(__name__)
+
+
+async def _clean_disk_hourly(cache: AnalysisCache) -> None:
+    """A public server downloads a repo per analysis, so waiting for the next restart fills the disk."""
+    while True:
+        for clean in (cleanup_old_repos, lambda: delete_unlisted_fingerprints(cache)):
+            try:
+                await asyncio.to_thread(clean)
+            except Exception as e:
+                logger.warning(f"Cleaning up the disk failed: {e}")
+        await asyncio.sleep(3600)
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """
     Application lifespan manager.
-    Startup: create ThreadPoolExecutor & AnalysisCache, run repo cleanup.
+    Startup: create ThreadPoolExecutor & AnalysisCache, start the hourly disk clean-up.
     Shutdown: gracefully shut down the shared thread-pool executor.
     """
     # Startup
@@ -42,7 +57,7 @@ async def lifespan(app: FastAPI):
 
     from rune.llm.providers import validate_providers
 
-    validate_providers()
+    await validate_providers()
 
     await init_limiter()
 
@@ -61,7 +76,7 @@ async def lifespan(app: FastAPI):
     app.state.cache = cache
     app.state.task_registry = task_registry
 
-    cleanup_old_repos(max_age_hours=MAX_REPO_AGE_HOURS)
+    disk_cleanup = asyncio.create_task(_clean_disk_hourly(cache))
 
     # T5: delete vector sets nothing references any more. In the background,
     # since Zilliz can be slow to connect and the job waits before deleting.
@@ -71,6 +86,7 @@ async def lifespan(app: FastAPI):
 
         reclaim_task = asyncio.create_task(reclaim_orphan_vectors_at_startup(cache))
     yield
+    disk_cleanup.cancel()
     if reclaim_task is not None:
         reclaim_task.cancel()  # it deletes nothing until its last step, so stopping it early is safe
     # Shutdown — H-02: wait (bounded) for tracked BackgroundTasks (e.g.
@@ -132,18 +148,15 @@ app.add_middleware(
 
 app.include_router(api_router)
 
-os.makedirs("output/reports", exist_ok=True)
 
 # T4.3 — Prometheus /metrics endpoint. Lazily imported so missing packages
 # never crash startup; the rest of the app stays fully functional without it.
 try:
     from prometheus_fastapi_instrumentator import Instrumentator
 
-    Instrumentator().instrument(app).expose(app)
+    Instrumentator().instrument(app).expose(app, dependencies=[Depends(require_metrics_token)])
 except ImportError:
-    import logging
-
-    logging.getLogger(__name__).info("prometheus-fastapi-instrumentator not installed; /metrics endpoint disabled")
+    logger.info("prometheus-fastapi-instrumentator not installed; /metrics endpoint disabled")
 
 
 @app.get("/api/health")

@@ -285,7 +285,7 @@ export function RepositoryHistory({
         <p id="delete-detail">
           This permanently deletes the saved analysis and chat for{" "}
           <strong>{target?.owner}/{target?.repo_name}</strong>.
-          The GitHub repository stays unchanged.
+          The repository itself stays unchanged.
         </p>
         {failed && <p role="alert" className="db-err">Could not delete this analysis. Try again.</p>}
         <div>

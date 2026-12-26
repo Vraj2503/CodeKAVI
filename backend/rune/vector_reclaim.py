@@ -25,11 +25,14 @@ while Redis is down here and back within its 24 h expiry. That is logged.
 
 import asyncio
 import logging
+import os
+import time
 from collections import Counter
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from typing import Any
 
+from rune import fingerprint
 from rune.cache import AnalysisCache
 from rune.vectorstore import _validate_repo_id
 
@@ -109,6 +112,23 @@ def referenced_repo_ids(cache: AnalysisCache, page_size: int = _PAGE_SIZE) -> se
     except Exception as e:
         raise ReferencesUnreadableError(f"Supabase read failed: {e}") from e
     return refs
+
+
+def delete_unlisted_fingerprints(cache: AnalysisCache) -> None:
+    """Remove fingerprint files of analyses in nobody's list, such as a deleted account's: only the list leads to them.
+
+    They get a day first, because an analysis joins the list only once it has finished.
+    """
+    folder = fingerprint._FINGERPRINT_DIR
+    sb = cache.supabase_client()
+    if sb is None or not os.path.isdir(folder):
+        return
+    listed = {row["repo_id"] for row in _paged(lambda: sb.table("sessions").select("repo_id").order("id"))}
+    if not listed:  # a table that can't be read may look empty
+        return
+    for entry in list(os.scandir(folder)):
+        if entry.name.split(".")[0] not in listed and entry.stat().st_mtime < time.time() - 86_400:
+            os.remove(entry.path)
 
 
 def vector_set_sizes(collection: Any) -> Counter:

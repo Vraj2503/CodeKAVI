@@ -20,9 +20,10 @@ from __future__ import annotations
 
 import logging
 import threading
-from collections import defaultdict
 from datetime import UTC, datetime
 from typing import Any
+
+from cachetools import TTLCache
 
 logger = logging.getLogger(__name__)
 
@@ -44,9 +45,8 @@ class TokenTracker:
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
-        self._memory: dict[str, int] = defaultdict(int)
-        self._memory_global: int = 0
-        self._memory_global_providers: dict[str, int] = defaultdict(int)
+        # The same keys as in Redis: they name their day, so a new day starts from zero.
+        self._memory: TTLCache = TTLCache(maxsize=100_000, ttl=_QUOTA_TTL_SECONDS)
         self._redis = self._try_connect_redis()
 
     # ── backend plumbing ──────────────────────────────────────────────
@@ -71,10 +71,6 @@ class TokenTracker:
         today = datetime.now(tz=UTC).strftime("%Y-%m-%d")
         return f"{_REDIS_KEY_PREFIX}{today}:{user_id}"
 
-    def _today_global_key(self) -> str:
-        today = datetime.now(tz=UTC).strftime("%Y-%m-%d")
-        return f"{_REDIS_KEY_PREFIX}{today}:{_GLOBAL_KEY}"
-
     def _today_global_provider_key(self, provider: str) -> str:
         today = datetime.now(tz=UTC).strftime("%Y-%m-%d")
         return f"{_REDIS_KEY_PREFIX}{today}:{_GLOBAL_KEY}:{provider}"
@@ -87,29 +83,28 @@ class TokenTracker:
 
         Args:
             user_id:    The authenticated user's id, or None for anonymous.
-                        None callers contribute only to the global daily bucket.
+                        None callers contribute only to the provider's daily bucket.
             provider:   LLM provider name ("groq", "gemini", ...).
             tokens:     Total tokens consumed (prompt + completion).
             direction:  "prompt" / "completion" / "total". Used by the metrics
                         layer; quota accounting always uses the absolute count.
 
-        Increments the user's bucket, the global token bucket, and the
-        global per-provider bucket (needed to compute actual USD spend
-        rather than a blended-average estimate). Always succeeds — quota
-        tracking is best-effort and never breaks a request.
+        Increments the user's bucket and the global per-provider bucket
+        (needed to compute actual USD spend rather than a blended-average
+        estimate). Always succeeds — quota tracking is best-effort and
+        never breaks a request.
         """
         if not tokens or tokens <= 0:
             return
+        keys = [self._today_global_provider_key(provider)]
+        if user_id:
+            keys.append(self._today_key(user_id))
         if self._redis is not None:
             try:
                 pipe = self._redis.pipeline()
-                if user_id:
-                    pipe.incrby(self._today_key(user_id), tokens)
-                    pipe.expire(self._today_key(user_id), _QUOTA_TTL_SECONDS)
-                pipe.incrby(self._today_global_key(), tokens)
-                pipe.expire(self._today_global_key(), _QUOTA_TTL_SECONDS)
-                pipe.incrby(self._today_global_provider_key(provider), tokens)
-                pipe.expire(self._today_global_provider_key(provider), _QUOTA_TTL_SECONDS)
+                for key in keys:
+                    pipe.incrby(key, tokens)
+                    pipe.expire(key, _QUOTA_TTL_SECONDS)
                 pipe.execute()
                 return
             except Exception as e:
@@ -117,10 +112,8 @@ class TokenTracker:
                 # fall through to memory
 
         with self._lock:
-            if user_id:
-                self._memory[self._today_key(user_id)] += tokens
-            self._memory_global += tokens
-            self._memory_global_providers[provider] += tokens
+            for key in keys:
+                self._memory[key] = self._memory.get(key, 0) + tokens
 
     def check_quota(self, user_id: str | None) -> bool:
         """
@@ -170,17 +163,6 @@ class TokenTracker:
             return 0
         return max(0, settings.daily_user_token_quota - used)
 
-    def get_global_used(self) -> float:
-        """Return total tokens (all providers) consumed globally today."""
-        if self._redis is not None:
-            try:
-                val = self._redis.get(self._today_global_key())
-                return float(val) if val else 0.0
-            except Exception:
-                pass
-        with self._lock:
-            return float(self._memory_global)
-
     def get_global_used_usd(self) -> float:
         """
         Return actual global spend in USD today, summed per-provider
@@ -207,7 +189,7 @@ class TokenTracker:
             except Exception:
                 pass
         with self._lock:
-            return self._memory_global_providers.get(provider, 0)
+            return self._memory.get(self._today_global_provider_key(provider), 0)
 
     def estimate_cost_usd(self, provider: str, tokens: int) -> float:
         """Compute USD cost for ``tokens`` against the provider's pricing tier."""
@@ -217,28 +199,6 @@ class TokenTracker:
             return 0.0
         per_1k = settings.cost_per_1k_tokens_usd.get(provider, 0.0)
         return round((tokens / 1000.0) * per_1k, 6)
-
-    # ── test helpers ──────────────────────────────────────────────────
-
-    def reset(self) -> None:
-        """Clear all counters — tests only."""
-        with self._lock:
-            self._memory.clear()
-            self._memory_global = 0
-            self._memory_global_providers.clear()
-        if self._redis is not None:
-            try:
-                today = datetime.now(tz=UTC).strftime("%Y-%m-%d")
-                cursor = 0
-                pattern = f"{_REDIS_KEY_PREFIX}{today}:*"
-                while True:
-                    cursor, keys = self._redis.scan(cursor=cursor, match=pattern, count=100)
-                    if keys:
-                        self._redis.delete(*keys)
-                    if cursor == 0:
-                        break
-            except Exception:
-                pass
 
 
 # Process-singleton — matches existing convention for AnalysisCache, providers.

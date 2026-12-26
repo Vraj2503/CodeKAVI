@@ -4,10 +4,6 @@ routes/graph.py — Phase 1 semantic graph endpoint.
 GET /graph/semantic/{repo_id} — deterministic, two-level graph payload
 (layers, containers, files, edges, portals, insights) assembled from static
 analysis data. Zero LLM calls, zero cache writes; ETag only.
-
-Namespaced under /semantic/ because /graph/{repo_id} is already taken by
-the legacy raw dependency export in routes/analyze.py (json/dot/mermaid/
-module formats, still used by ArchitectureGraph.tsx / DependencyGraph.tsx).
 """
 
 import hashlib

@@ -1,6 +1,6 @@
 """Label disambiguation for the architecture graph's file chips."""
 
-from rune.routes.visualize import _disambiguate_labels, _layer_of
+from rune.routes.visualize import _disambiguate_labels
 
 
 def _labels(*ids: str) -> list[str]:
@@ -32,13 +32,3 @@ def test_only_the_clashing_group_grows():
 def test_identical_ids_terminate():
     # Nothing left to grow — must stop rather than loop forever.
     assert _labels("dup.py", "dup.py") == ["dup.py", "dup.py"]
-
-
-def test_architectural_role_wins_over_path():
-    assert _layer_of({"id": "app/utils/helpers.py", "role": "router"}) == "routes"
-
-
-def test_structural_role_defers_to_path():
-    # "leaf" says where the file sits in the import tree, not what it does.
-    assert _layer_of({"id": "app/routes/users.py", "role": "leaf"}) == "routes"
-    assert _layer_of({"id": "app/config/settings.py", "role": None}) == "config"

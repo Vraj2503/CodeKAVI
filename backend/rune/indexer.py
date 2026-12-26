@@ -261,13 +261,13 @@ async def index_repository(
 
     # 1. Setup Collection & Client
     try:
-        collection = zilliz_client.setup_collection()
+        collection = await asyncio.to_thread(zilliz_client.setup_collection)
     except Exception as e:
         logger.error(f"Failed to setup Zilliz collection: {e}")
         return IndexOutcome(error="vector_store_unavailable", embedding_identity=embedding_identity)
 
     # Clear old data for this repo only after provider selection succeeds.
-    zilliz_client.clear_repo(repo_id)
+    await asyncio.to_thread(zilliz_client.clear_repo, repo_id)
 
     # Batch accumulators
     is_local = getattr(embedder, "is_local", False)

@@ -35,6 +35,7 @@ from typing import Any
 from rune.complexity import file_complexity
 from rune.config import MAX_FILE_SIZE_BYTES
 from rune.file_facts import file_routes, purpose_of
+from rune.parse_limit import one_repo
 from rune.pipeline_models import DepGraph, FileEntry, FileProfile
 from rune.utils import BoundedContentCache
 
@@ -396,6 +397,7 @@ def _content_signals(
 # ─────────────────────────────────────────────
 
 
+@one_repo()
 def classify_files(
     repo_root: str,
     file_list: list[FileEntry],

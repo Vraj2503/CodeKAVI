@@ -142,6 +142,6 @@ async def test_the_route_reads_the_facts_of_a_reused_analysis_and_calls_no_llm()
         response = await visualize_mindmap(MagicMock(), "r", MindmapRequest(), cache=cache, user_id="u")
 
     root = response["data"]["root"]
-    assert root["label"] == "CodeKAVI" and response["data"]["meta"] == {"is_llm_enriched": False, "cached": False}
+    assert root["label"] == "CodeKAVI"
     main = next(n for n in _file_nodes(root) if n["path"] == "backend/main.py")
     assert main["description"] == "Starts the API server."

@@ -22,17 +22,19 @@ import json
 import logging
 import os
 import re
-import threading
 from collections import defaultdict
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from typing import Any
 
 import tree_sitter_javascript as tsjs
 import tree_sitter_typescript as tsts
-from tree_sitter import Language, Parser, Query
+from tree_sitter import Language
 
+from rune.config import MAX_FILE_SIZE_BYTES, MAX_NOTEBOOK_SIZE_BYTES
+from rune.parse_limit import one_repo, read_tree
 from rune.pipeline_models import DepGraph, FileEntry
+from rune.settings import settings
 from rune.utils import BoundedContentCache
 
 logger = logging.getLogger(__name__)
@@ -70,57 +72,17 @@ _JS_TS_QUERY_STR = """
         arguments: (arguments (string (string_fragment) @path)))
 """
 
-# Tree-sitter 0.21 Parser and Query objects mutate internal state on
-# parse()/captures() and are not safe to share across threads. FastAPI runs
-# analyze_dependencies() in a thread pool, so each worker thread gets its own
-# lazily-built Parser+Query pair (below), reused across every file it handles
-# instead of paying ~40ms to allocate a fresh Parser() per file.
-_thread_local = threading.local()
-
-
-def _get_js_ts_parser_and_query(is_ts: bool) -> tuple[Parser, Query]:
-    """Return the current thread's (Parser, Query) pair for JS or TS, building it once."""
-    cache = getattr(_thread_local, "js_ts_parsers", None)
-    if cache is None:
-        cache = {}
-        _thread_local.js_ts_parsers = cache
-
-    key = "ts" if is_ts else "js"
-    pair = cache.get(key)
-    if pair is None:
-        language = TS_LANGUAGE if is_ts else JS_LANGUAGE
-        parser = Parser(language)
-        query = language.query(_JS_TS_QUERY_STR)
-        pair = (parser, query)
-        cache[key] = pair
-    return pair
-
-
-try:
-    from rune.config import (
-        EXTENSION_LANGUAGE_MAP,
-        FILENAME_LANGUAGE_MAP,
-        MAX_FILE_SIZE_BYTES,
-        MAX_NOTEBOOK_SIZE_BYTES,
-    )
-    from rune.settings import settings
-except ModuleNotFoundError:
-    from config import (  # type: ignore[no-redef]
-        EXTENSION_LANGUAGE_MAP,
-        FILENAME_LANGUAGE_MAP,
-        MAX_FILE_SIZE_BYTES,
-        MAX_NOTEBOOK_SIZE_BYTES,
-    )
-    from settings import settings  # type: ignore[no-redef]
-
-
 # ─────────────────────────────────────────────
 # Language-specific import extractors
 # ─────────────────────────────────────────────
 
 
 def _extract_python_imports(
-    filepath: str, source: str, repo_root: str, known_files: set[str] | None = None
+    filepath: str,
+    source: str,
+    repo_root: str,
+    known_files: set[str] | None = None,
+    endings: dict[str, list[str]] | None = None,
 ) -> list[dict]:
     """
     Use Python's AST to extract imports. Handles:
@@ -133,7 +95,7 @@ def _extract_python_imports(
     imports: list[dict[str, Any]] = []
     try:
         tree = ast.parse(source, filename=filepath)
-    except SyntaxError as e:
+    except (SyntaxError, RecursionError, MemoryError) as e:  # the last two: thousands of chained calls or terms
         logger.debug("dep_graph.syntax_error file=%s error=%s", filepath, e)
         return imports
 
@@ -142,7 +104,7 @@ def _extract_python_imports(
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for alias in node.names:
-                resolved = _resolve_python_module(alias.name, repo_root, file_dir, level=0, known_files=known_files)
+                resolved = _resolve_python_module(alias.name, repo_root, file_dir, 0, known_files, endings)
                 imports.append(
                     {
                         "raw": alias.name,
@@ -155,7 +117,7 @@ def _extract_python_imports(
         elif isinstance(node, ast.ImportFrom):
             module = node.module or ""
             level = node.level or 0
-            resolved = _resolve_python_module(module, repo_root, file_dir, level=level, known_files=known_files)
+            resolved = _resolve_python_module(module, repo_root, file_dir, level, known_files, endings)
             raw = f"{'.' * level}{module}" if module else "." * level
             # T15: what crosses the edge. `*` names nothing in particular.
             names = [alias.name for alias in node.names if alias.name != "*"]
@@ -234,6 +196,15 @@ def _specifiers(names: list[str]) -> dict[str, list[str]]:
     return {"specifiers": list(dict.fromkeys(names))} if names else {}
 
 
+def _js_import(path_node: Any) -> dict[str, Any]:
+    """One JS/TS import before its path is resolved. The fingerprint step builds these too, so a file is parsed once."""
+    return {
+        "raw": _node_text(path_node),
+        "line": path_node.start_point[0] + 1,
+        **_specifiers(_js_specifiers(path_node)),
+    }
+
+
 def _js_specifiers(path_node: Any) -> list[str]:
     """Names an `import ... from "x"` takes (T14): the default's local name, the named
     imports under their exported names, and "*" for a namespace import."""
@@ -259,12 +230,34 @@ def _node_text(node: Any) -> str:
     return (node.text or b"").decode("utf-8", errors="ignore")
 
 
+def _python_path_endings(known_files: Iterable[str]) -> dict[str, list[str]]:
+    """Every ending of every Python file's path, and the files that have it: "a/b.py" is under both itself and "b.py".
+
+    Built once per repo. Looking for an ending by scanning every file, for every import, took 40%
+    of the import step on pandas.
+    """
+    endings: dict[str, list[str]] = defaultdict(list)
+    for path in known_files:
+        if path.endswith(".py"):
+            parts = path.split("/")
+            for i in range(len(parts)):
+                endings["/".join(parts[i:])].append(path)
+    return endings
+
+
 def _resolve_python_module(
-    module_name: str, repo_root: str, file_dir: str, level: int = 0, known_files: set[str] | None = None
+    module_name: str,
+    repo_root: str,
+    file_dir: str,
+    level: int = 0,
+    known_files: set[str] | None = None,
+    endings: dict[str, list[str]] | None = None,
 ) -> str | None:
     """
     Resolve a Python module name to a file path relative to repo root.
     Returns the relative path if found, None otherwise.
+
+    ``endings``: `_python_path_endings(known_files)`, from a caller that resolves many imports.
     """
     if level > 0:
         # Relative import: go up `level` directories from file_dir
@@ -294,28 +287,14 @@ def _resolve_python_module(
     if _exists(py_path):
         return os.path.relpath(py_path, repo_root).replace("\\", "/")
 
-    # Check: module (directory with __init__.py)
-    # Guard the isdir call: if known_files is set we can infer a directory
-    # exists by checking if any known file starts with the candidate prefix.
-    is_dir = False
-    if known_files is not None:
-        prefix = os.path.relpath(candidate_base, repo_root).replace("\\", "/") + "/"
-        is_dir = any(p.startswith(prefix) for p in known_files)
-    else:
-        is_dir = os.path.isdir(candidate_base)
-
-    if is_dir:
-        init = os.path.join(candidate_base, "__init__.py")
-        if _exists(init):
-            return os.path.relpath(init, repo_root).replace("\\", "/")
-
     # Fallback: absolute import under a non-root package (src/ layout, monorepo).
     # Only applies when direct repo_root-anchored resolution misses, so
     # well-structured repos keep their exact current behavior.
     if level == 0 and known_files is not None and parts:
         rel_base = "/".join(parts)
-        suffixes = (f"{rel_base}.py", f"{rel_base}/__init__.py")
-        matches = [kf for kf in known_files if any(kf == suffix or kf.endswith("/" + suffix) for suffix in suffixes)]
+        if endings is None:
+            endings = _python_path_endings(known_files)
+        matches = [*endings.get(f"{rel_base}.py", ()), *endings.get(f"{rel_base}/__init__.py", ())]
         # ponytail: unique-match only. Ceiling — a bare import matching exactly one local file
         # still resolves even if really third-party. Add a stdlib/deps denylist only if noisy.
         if len(matches) == 1:
@@ -376,7 +355,7 @@ def _extract_js_ts_imports(
     source: str,
     repo_root: str,
     known_files: set[str] | None = None,
-    raw_imports_cache: list[dict] | None = None,
+    raw_imports: list[dict] | None = None,
     alias_resolver: "PathAliasResolver | None" = None,
 ) -> list[dict]:
     """
@@ -390,9 +369,7 @@ def _extract_js_ts_imports(
     Bare specifiers resolve through the tsconfig/jsconfig aliases nearest the file;
     analyze_dependencies passes one `alias_resolver` for the whole analysis.
 
-    Thread-safety: reuses a per-thread Parser()/Query() pair (see
-    _get_js_ts_parser_and_query) so concurrent /analyze requests don't race
-    on shared tree-sitter state, without paying the allocation cost per file.
+    ``raw_imports``: the file's `_js_import` items, when the fingerprint step parsed it already.
     """
     is_ts = filepath.endswith(".ts") or filepath.endswith(".tsx")
     path_aliases = (alias_resolver or PathAliasResolver(repo_root)).for_dir(os.path.dirname(filepath))
@@ -402,7 +379,7 @@ def _extract_js_ts_imports(
         repo_root,
         is_ts=is_ts,
         known_files=known_files,
-        raw_imports_cache=raw_imports_cache,
+        raw_imports=raw_imports,
         path_aliases=path_aliases,
     )
 
@@ -413,75 +390,26 @@ def _extract_js_ts_imports_with_source(
     repo_root: str,
     is_ts: bool,
     known_files: set[str] | None = None,
-    raw_imports_cache: list[dict] | None = None,
+    raw_imports: list[dict] | None = None,
     path_aliases: "PathAliases | None" = None,
 ) -> list[dict]:
-    """Shared JS/TS extraction that picks the right language and a pooled per-thread Parser."""
-    imports: list[dict[str, Any]] = []
+    """Shared JS/TS extraction that picks the right language."""
+    if raw_imports is None:
+        language = TS_LANGUAGE if is_ts else JS_LANGUAGE
+        read = read_tree(language, _JS_TS_QUERY_STR, source.encode("utf-8", errors="ignore"))
+        raw_imports = [_js_import(node) for node in read[1].get("path", [])] if read else []
+
     file_dir = os.path.dirname(filepath)
-
-    if raw_imports_cache is not None:
-        for item in raw_imports_cache:
-            raw_path = item["raw"]
-            line = item["line"]
-            resolved = _resolve_js_path(
-                raw_path, file_dir, repo_root, known_files=known_files, path_aliases=path_aliases
-            )
-            imports.append(
-                {
-                    "raw": raw_path,
-                    "resolved": resolved,
-                    "line": line,
-                    "type": "import",
-                }
-            )
-        return imports
-
-    parser, query = _get_js_ts_parser_and_query(is_ts)
-
-    source_bytes = source.encode("utf-8", errors="ignore")
-    tree = parser.parse(source_bytes)
-    captures = query.captures(tree.root_node)
-
-    # captures can be a list of tuples in recent tree-sitter bindings
-    if isinstance(captures, list):
-        for node, name in captures:
-            if name == "path":
-                raw_path = node.text.decode("utf-8", errors="ignore")
-                line = node.start_point[0] + 1
-                resolved = _resolve_js_path(
-                    raw_path, file_dir, repo_root, known_files=known_files, path_aliases=path_aliases
-                )
-                imports.append(
-                    {
-                        "raw": raw_path,
-                        "resolved": resolved,
-                        "line": line,
-                        "type": "import",
-                        **_specifiers(_js_specifiers(node)),
-                    }
-                )
-    else:
-        for name, nodes in captures.items():
-            if name != "path":
-                continue
-            for node in nodes:
-                raw_path = (node.text or b"").decode("utf-8", errors="ignore")
-                line = node.start_point[0] + 1
-                resolved = _resolve_js_path(
-                    raw_path, file_dir, repo_root, known_files=known_files, path_aliases=path_aliases
-                )
-                imports.append(
-                    {
-                        "raw": raw_path,
-                        "resolved": resolved,
-                        "line": line,
-                        "type": "import",
-                        **_specifiers(_js_specifiers(node)),
-                    }
-                )
-
-    return imports
+    return [
+        {
+            **item,
+            "resolved": _resolve_js_path(
+                item["raw"], file_dir, repo_root, known_files=known_files, path_aliases=path_aliases
+            ),
+            "type": "import",
+        }
+        for item in raw_imports
+    ]
 
 
 # ── tsconfig / jsconfig path aliases (T29) ──
@@ -838,7 +766,7 @@ def _extract_go_imports(filepath: str, source: str, repo_root: str) -> list[dict
     return imports
 
 
-def _extract_java_imports(source: str, repo_root: str) -> list[dict]:
+def _extract_java_imports(filepath: str, source: str, repo_root: str) -> list[dict]:
     """Extract Java/Kotlin imports."""
     imports: list[dict[str, Any]] = []
     for match in re.finditer(r"import\s+([\w.]+(?:\.\*)?)\s*;", source):
@@ -931,7 +859,11 @@ def _extract_php_imports(filepath: str, source: str, repo_root: str) -> list[dic
 
 
 def _extract_ipynb_imports(
-    filepath: str, source: str, repo_root: str, known_files: set[str] | None = None
+    filepath: str,
+    source: str,
+    repo_root: str,
+    known_files: set[str] | None = None,
+    endings: dict[str, list[str]] | None = None,
 ) -> list[dict]:
     """
     Extract imports from Jupyter Notebook (.ipynb) files.
@@ -968,7 +900,7 @@ def _extract_ipynb_imports(
             continue
 
         # Run Python import extraction on the cell
-        cell_imports = _extract_python_imports(filepath, cell_source, repo_root, known_files=known_files)
+        cell_imports = _extract_python_imports(filepath, cell_source, repo_root, known_files, endings)
 
         # Tag each import with the cell number for traceability
         for imp in cell_imports:
@@ -1006,20 +938,12 @@ _EXTRACTORS: dict[str, Callable[..., Any]] = {
 SUPPORTED_LANGUAGES: set[str] = set(_EXTRACTORS.keys())
 
 
-def _detect_language(filepath: str) -> str:
-    """Detect language from filename or extension."""
-    basename = os.path.basename(filepath)
-    if basename in FILENAME_LANGUAGE_MAP:
-        return FILENAME_LANGUAGE_MAP[basename]
-    _, ext = os.path.splitext(basename)
-    return EXTENSION_LANGUAGE_MAP.get(ext.lower(), "Unknown")
-
-
 # ─────────────────────────────────────────────
 # Core: Build dependency graph
 # ─────────────────────────────────────────────
 
 
+@one_repo()
 def analyze_dependencies(
     repo_root: str,
     file_list: list[FileEntry],
@@ -1045,6 +969,7 @@ def analyze_dependencies(
     """
     # All file paths in the repo (relative)
     known_files = {f.path for f in file_list}
+    endings = _python_path_endings(known_files)
     # T29: each JS/TS/Vue/Svelte file sees the aliases of its nearest tsconfig/jsconfig.
     alias_resolver = PathAliasResolver(repo_root)
 
@@ -1096,26 +1021,26 @@ def analyze_dependencies(
             logger.debug("dep_graph.skip_read_error file=%s error=%s", rel_path, e)
             continue
 
-        # Extract imports
-        if extractor in (_extract_python_imports, _extract_js_ts_imports):
+        # Extract imports. One unreadable file costs its own imports, never the whole repo's map.
+        try:
             if extractor == _extract_js_ts_imports:
                 imports = extractor(
                     abs_path,
                     source,
                     repo_root,
                     known_files=known_files,
-                    raw_imports_cache=file_info.raw_imports,
+                    raw_imports=file_info.raw_imports,
                     alias_resolver=alias_resolver,
                 )
+            elif extractor in (_extract_python_imports, _extract_ipynb_imports):
+                imports = extractor(abs_path, source, repo_root, known_files=known_files, endings=endings)
+            elif extractor == _extract_vue_svelte_imports:
+                imports = extractor(abs_path, source, repo_root, known_files=known_files, alias_resolver=alias_resolver)
             else:
-                imports = extractor(abs_path, source, repo_root, known_files=known_files)
-        elif extractor == _extract_ipynb_imports:
-            # Need to patch ipynb too since it calls python extractor
-            imports = extractor(abs_path, source, repo_root, known_files=known_files)
-        elif extractor == _extract_vue_svelte_imports:
-            imports = extractor(abs_path, source, repo_root, known_files=known_files, alias_resolver=alias_resolver)
-        else:
-            imports = extractor(abs_path, source, repo_root)
+                imports = extractor(abs_path, source, repo_root)
+        except Exception as e:
+            logger.warning("dep_graph.extract_failed file=%s language=%s error=%r", rel_path, language, e)
+            imports = []
         file_imports[rel_path] = imports
 
         file_resolved = 0
@@ -1190,79 +1115,6 @@ def analyze_dependencies(
         central_files=central_files,
         stats={
             "total_edges": len(edges),
-            "resolved_edges": resolved_count,
-            "unresolved_edges": unresolved_count,
-        },
-    )
-
-
-def patch_dep_graph(
-    old_graph: DepGraph,
-    partial_graph: DepGraph,
-    changed_paths: set[str],
-    deleted_paths: set[str],
-    known_files: set[str],
-    repo_root: str,
-    content_cache: Any,
-) -> DepGraph:
-    """
-    Merge a partial dependency graph (from changed files) into an existing full graph.
-    Re-computes global stats like entry points and central files.
-    """
-    new_edges = []
-    # Retain old edges that do NOT originate from a changed/deleted file, and do not target a deleted file.
-    for edge in old_graph.edges:
-        src = edge["source"]
-        tgt = edge["target"]
-        if src in changed_paths or src in deleted_paths or tgt in deleted_paths:
-            continue
-        new_edges.append(edge)
-
-    # Append the new edges from the partial analysis
-    new_edges.extend(partial_graph.edges)
-
-    adjacency: dict[str, set] = defaultdict(set)
-    reverse_adjacency: dict[str, set] = defaultdict(set)
-    resolved_count = 0
-
-    for edge in new_edges:
-        src = edge["source"]
-        tgt = edge["target"]
-        adjacency[src].add(tgt)
-        reverse_adjacency[tgt].add(src)
-        resolved_count += 1
-
-    file_imports = dict(old_graph.file_imports)
-    for path in changed_paths:
-        if path in partial_graph.file_imports:
-            file_imports[path] = partial_graph.file_imports[path]
-        else:
-            file_imports.pop(path, None)
-
-    for path in deleted_paths:
-        file_imports.pop(path, None)
-
-    # Recompute global stats
-    entry_points, file_signals = _detect_entry_points(
-        repo_root, known_files, adjacency, reverse_adjacency, content_cache
-    )
-    central_files = _find_central_files(known_files, adjacency, reverse_adjacency)
-
-    # Unresolved edges estimate (keep old + partial, subtract deleted - rough estimate)
-    # A true unresolved_count would require re-parsing or storing unresolved per file,
-    # but this is mostly for telemetry.
-    unresolved_count = old_graph.stats.get("unresolved_edges", 0)
-
-    return DepGraph(
-        edges=new_edges,
-        adjacency=dict(adjacency),
-        reverse_adjacency=dict(reverse_adjacency),
-        file_imports=file_imports,
-        entry_points=entry_points,
-        file_signals=file_signals,
-        central_files=central_files,
-        stats={
-            "total_edges": len(new_edges),
             "resolved_edges": resolved_count,
             "unresolved_edges": unresolved_count,
         },
@@ -1532,12 +1384,3 @@ def _classify_role(in_deg: int, out_deg: int) -> str:
         return "orchestrator"  # Imports more than it's imported
     else:
         return "connector"  # Equal in/out — bridges modules
-
-
-# Testing
-if __name__ == "__main__":
-    notebook_path = "/Applications/Projects/Rune/test/test.ipynb"
-    with open(notebook_path) as f:
-        notebook_content = f.read()
-    imports = _extract_ipynb_imports(notebook_path, notebook_content, "/Applications/Projects/Rune")
-    print(imports)

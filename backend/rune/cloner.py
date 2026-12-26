@@ -5,6 +5,7 @@ cloner.py — Handles cloning GitHub repositories to a local directory.
 import contextlib
 import logging
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -13,6 +14,7 @@ import uuid
 from sys import version_info
 
 from rune.config import CLONE_BASE_DIR
+from rune.exceptions import CloneError
 from rune.repo_source import RepoSourceInfo
 from rune.settings import settings
 
@@ -73,6 +75,16 @@ def _dir_size_bytes(path: str) -> int:
     return total
 
 
+def _too_large() -> CloneError:
+    return CloneError(f"The repository is larger than the {settings.repo_size_limit_bytes // (1024 * 1024)} MB limit.")
+
+
+# How GitHub, GitLab and Bitbucket answer for a repository that is missing or private.
+_NO_ACCESS = re.compile(
+    r"not found|could not be found|could not read Username|Authentication failed|Access denied|error: 403", re.I
+)
+
+
 def _clone_with_size_guard(clone_url: str, clone_path: str, env: dict) -> None:
     """Run `git clone` while polling on-disk size, killing it early if the repo
     exceeds ``repo_size_limit_bytes`` — IMPL-11: reject oversized repos during
@@ -91,26 +103,18 @@ def _clone_with_size_guard(clone_url: str, clone_path: str, env: dict) -> None:
         if elapsed > CLONE_TIMEOUT_S:
             proc.kill()
             proc.wait()
-            raise RuntimeError(f"git clone timed out after {CLONE_TIMEOUT_S}s")
+            raise CloneError(f"Downloading the repository took longer than {CLONE_TIMEOUT_S // 60} minutes.")
         if os.path.isdir(clone_path) and _dir_size_bytes(clone_path) > limit:
             proc.kill()
             proc.wait()
-            raise ValueError(f"Repository exceeds size limit of {limit} bytes.")
+            raise _too_large()
         time.sleep(CLONE_SIZE_POLL_INTERVAL_S)
 
     if proc.returncode != 0:
         stderr = proc.stderr.read().decode("utf-8", errors="ignore") if proc.stderr else ""
-        raise RuntimeError(f"git clone failed: {stderr}")
-
-
-def parse_github_url(url: str) -> RepoSourceInfo:
-    """
-    Parse a GitHub URL and extract owner and repo name.
-    Only HTTPS github.com URLs are accepted for security.
-    """
-    from rune.repo_source import GitHubSource
-
-    return GitHubSource().parse(url)
+        if _NO_ACCESS.search(stderr):
+            raise CloneError("Repository not found, or it is private.", detail=stderr)
+        raise CloneError("The repository could not be downloaded. Please try again.", detail=stderr)
 
 
 def parse_repo_url(url: str) -> RepoSourceInfo:
@@ -149,13 +153,13 @@ def clone_repo(github_url: str) -> dict:
         remove_tree(clone_path)
 
     try:
-        # Clone via a raw subprocess (not GitPython's Repo.clone_from) so the
-        # timeout is enforced uniformly on every platform — GitPython's
-        # kill_after_timeout raises GitCommandError if passed on Windows at
-        # all, so a stuck clone there would otherwise hang the worker forever.
+        # Clone via a raw subprocess, so the timeout is enforced uniformly on every
+        # platform and a stuck clone can't hang the worker forever.
         clone_env = os.environ.copy()
         clone_env["GIT_HTTP_LOW_SPEED_LIMIT"] = "1000"  # bytes/sec min
         clone_env["GIT_HTTP_LOW_SPEED_TIME"] = "30"  # seconds before timeout
+        # Nobody is there to type a password: a private or missing repo must fail, not wait for one.
+        clone_env.update(GIT_TERMINAL_PROMPT="0", GIT_ASKPASS="", GCM_INTERACTIVE="never")
 
         _clone_with_size_guard(parsed["clone_url"], clone_path, clone_env)
 
@@ -172,15 +176,15 @@ def clone_repo(github_url: str) -> dict:
                 with contextlib.suppress(OSError):
                     total_size += os.path.getsize(fp)
                 if total_files > settings.repo_file_limit:
-                    raise ValueError(f"Repository exceeds file limit of {settings.repo_file_limit} files.")
+                    raise CloneError(f"The repository has more than {settings.repo_file_limit:,} files, the limit.")
                 if total_size > settings.repo_size_limit_bytes:
-                    raise ValueError(f"Repository exceeds size limit of {settings.repo_size_limit_bytes} bytes.")
+                    raise _too_large()
 
     except Exception as e:
         _discard_partial_clone(clone_path)
-        from rune.exceptions import CloneError
-
-        raise CloneError(f"Failed to clone repository: {e}") from e
+        if isinstance(e, CloneError):
+            raise
+        raise CloneError("The repository could not be downloaded. Please try again.", detail=str(e)) from e
 
     # T4.4 — Read HEAD commit SHA for cross-user cache deduplication. Use the
     # absolute path with forward slashes to avoid platform-specific issues.
@@ -231,7 +235,7 @@ def cleanup_repo(clone_path: str) -> None:
 
     L-06: raises on deletion failure instead of silently swallowing it via
     ignore_errors=True — a leaked clone directory should be observable. Both
-    callers (routes/analyze.py's safe_cleanup() and the /cleanup route)
+    callers (routes/analyze.py's safe_cleanup() and session.delete_analysis)
     already catch and log a warning, so this can't surface as a 500.
     """
     if os.path.exists(clone_path):
@@ -239,7 +243,7 @@ def cleanup_repo(clone_path: str) -> None:
 
 
 def cleanup_old_repos(max_age_hours: int = MAX_REPO_AGE_HOURS) -> None:
-    """Remove cloned repos older than max_age_hours. Called on startup.
+    """Remove cloned repos older than max_age_hours. Called at startup and every hour (main.py).
 
     Only folders that are actually gone count as removed; the rest are logged.
     """
@@ -259,12 +263,12 @@ def cleanup_old_repos(max_age_hours: int = MAX_REPO_AGE_HOURS) -> None:
         try:
             remove_tree(full_path)
         except OSError as e:
-            logger.warning(f"Startup cleanup could not remove {full_path}: {e}")
+            logger.warning(f"Clone cleanup could not remove {full_path}: {e}")
         if os.path.exists(full_path):
             failed += 1
         else:
             removed += 1
     if removed:
-        logger.info(f"Startup cleanup: removed {removed} old cloned repos")
+        logger.info(f"Clone cleanup: removed {removed} old cloned repos")
     if failed:
-        logger.warning(f"Startup cleanup: {failed} old cloned repos could not be removed")
+        logger.warning(f"Clone cleanup: {failed} old cloned repos could not be removed")

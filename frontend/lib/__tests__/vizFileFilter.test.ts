@@ -34,7 +34,7 @@ describe("fetchVisualization file filter", () => {
     vi.stubGlobal("fetch", fetchMock);
 
     await fetchVisualization("r1", "concentric_radar");
-    await fetchVisualization("r1", "concentric_radar", false, undefined, SHOW);
+    await fetchVisualization("r1", "concentric_radar", undefined, SHOW);
 
     expect(fetchMock.mock.calls[0][0]).toMatch(/\/visualize\/radar\/r1$/);
     expect(fetchMock.mock.calls[1][0]).toMatch(
@@ -47,11 +47,11 @@ describe("fetchVisualization file filter", () => {
     vi.stubGlobal("fetch", fetchMock);
 
     await fetchVisualization("r1", "mindmap");
-    await fetchVisualization("r1", "architecture", false, undefined, SHOW);
+    await fetchVisualization("r1", "architecture", undefined, SHOW);
 
     const mindmap = JSON.parse(fetchMock.mock.calls[0][1].body);
     const architecture = JSON.parse(fetchMock.mock.calls[1][1].body);
-    expect(mindmap).toEqual({ use_llm: false, include_tests: false, include_docs: false });
+    expect(mindmap).toEqual({ include_tests: false, include_docs: false });
     expect(architecture.include).toEqual({ evidence: "inspector_only", tests: true, docs: true });
   });
 

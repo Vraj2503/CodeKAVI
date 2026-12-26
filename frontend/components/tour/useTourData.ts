@@ -402,5 +402,3 @@ export function useProgress(repoId: string): [Progress, (fn: (p: Progress) => Pr
   }, [key, progress]);
   return [progress, update];
 }
-
-export const resetProgress = emptyProgress;

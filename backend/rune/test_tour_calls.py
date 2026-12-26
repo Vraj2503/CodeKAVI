@@ -7,7 +7,6 @@ import pytest
 from rune.analyzer import analyze_dependencies
 from rune.cache import AnalysisCache
 from rune.classifier import classify_files
-from rune.fingerprint import ChangeClassification
 from rune.routes.analyze import _run_pipeline
 from rune.tour.calls import build_calls
 from rune.traverser import traverse_repo
@@ -28,9 +27,9 @@ async def test_analysis_saves_a_call_street_with_source_lines(tmp_path, monkeypa
     repo = traverse_repo(str(tmp_path))
     cache = AnalysisCache()
     cache._redis_available = cache._supabase_available = False
-    monkeypatch.setattr("rune.fingerprint.save_fingerprints", lambda *_: None)
+    monkeypatch.setattr("rune.routes.analyze.save_fingerprints", lambda *_: None)
     clone = {"clone_path": str(tmp_path), "commit_sha": "abc123"}
-    async for _ in _run_pipeline("repo", clone, repo, {}, {}, ChangeClassification.FULL_UPDATE, cache, "user"):
+    async for _ in _run_pipeline("repo", clone, repo, {}, {}, cache):
         pass
 
     calls = cache.tour.get("repo", "calls")
@@ -71,26 +70,20 @@ def test_callers_of_ensure_repo_loaded_reach_the_expected_endpoints():
             reached.add(here)
             todo.extend(parents.get(here, []))
 
-    # The prototype's 24, minus the five retired routes, plus seven Tour routes.
+    # Every route that opens a saved analysis.
     assert {r["r"] for r in calls["routes"] if r["h"] in reached} == {
         "GET /graph/semantic/{repo_id}",
-        "GET /graph/{repo_id}",
         "GET /restore/{repo_id}",
         "GET /tour/{repo_id}",
         "GET /tour/{repo_id}/calls",
         "GET /tour/{repo_id}/recall",
-        "GET /visualize/architecture/{repo_id}",
         "GET /visualize/complexity/{repo_id}",
         "GET /visualize/dependencies/{repo_id}",
         "GET /visualize/knowledge/{repo_id}",
         "GET /visualize/nn/{repo_id}",
         "GET /visualize/radar/{repo_id}",
-        "POST /analyze",
-        "POST /analyze/stream",
         "POST /chat/{repo_id}",
-        "POST /explain/file/{repo_id}",
         "POST /explain/visualization/{viz_type}",
-        "POST /explain/{repo_id}",
         "POST /explain/{repo_id}/stream",
         "POST /tour/{repo_id}/ask",
         "POST /tour/{repo_id}/grade",

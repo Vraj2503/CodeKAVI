@@ -8,9 +8,8 @@
  * its own, where every edge endpoint is a direct sibling — the case ELK
  * handles best — and the lanes themselves are stacked here, in read order.
  *
- * One node is one file — `/visualize/architecture` sends them all, with `type`
- * naming the lane. Hovering a file isolates its edges; clicking opens the
- * detail panel.
+ * One node is one file, with `type` naming the lane. Hovering a file isolates
+ * its edges; clicking opens the detail panel.
  *
  * Styling follows `arch-diagram-codekavi-theme.html`: tiers are dashed rules
  * with the name in the margin, a file is a card (kind / name / directory)

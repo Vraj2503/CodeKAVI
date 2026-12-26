@@ -87,10 +87,10 @@ export function TopBar({
                   className="press grid h-8 w-8 place-items-center rounded-full text-muted-foreground transition-colors duration-150 ease-out hover:bg-accent hover:text-foreground"
                 >
                   <ExternalLink size={15} strokeWidth={1.75} />
-                  <span className="sr-only">Open on GitHub</span>
+                  <span className="sr-only">Open repository</span>
                 </Link>
               </TooltipTrigger>
-              <TooltipContent side="bottom">Open on GitHub</TooltipContent>
+              <TooltipContent side="bottom">Open repository</TooltipContent>
             </Tooltip>
           )}
 

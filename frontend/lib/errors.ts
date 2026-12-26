@@ -26,6 +26,16 @@ export class ApiError extends Error {
   }
 }
 
+/** Why a request failed, as text. The backend's `detail` is a string, `{ message }`, or a list of `{ msg }`. */
+export async function failureText(res: Response, fallback: string): Promise<string> {
+  const body = await res.json().catch(() => null);
+  const detail = body?.detail ?? body?.error;
+  if (Array.isArray(detail)) {
+    return detail.map((d) => d?.msg).filter(Boolean).join(", ") || fallback;
+  }
+  return (typeof detail === "string" ? detail : detail?.message) || fallback;
+}
+
 /**
  * What the user can actually do about it.
  *

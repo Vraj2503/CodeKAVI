@@ -234,7 +234,6 @@ FILENAME_LANGUAGE_MAP = {
 # ─────────────────────────────────────────────
 MAX_FILES_FOR_LLM = 30
 MAX_TOTAL_INPUT_TOKENS = 80000
-MAX_PARALLEL_LLM_CALLS = 5
 
 # ─────────────────────────────────────────────
 # Embedding model (single source of truth)

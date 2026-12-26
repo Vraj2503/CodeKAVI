@@ -29,8 +29,8 @@ counted, never guessed at — `metadata.unresolved_calls` is the honest half of 
 # matter; `unresolved_calls` is the metric that would say so.
 
 Concept-overlay seam (not built): the LLM pass lands as
-`POST /visualize/knowledge/{repo_id}` with `{use_llm: true}`, following the mindmap
-pattern in `routes/visualize.py` — `get_token_tracker()` → `check_quota(user_id)` →
+`POST /visualize/knowledge/{repo_id}` with `{use_llm: true}`, following the chat
+pattern in `routes/chat.py` — `get_token_tracker()` → `check_quota(user_id)` →
 429 `{error: "quota_exceeded", remaining_tokens}` → `generate_with_usage(...)` →
 static fallback in `except`. It adds `type: "concept"` nodes over the same
 node/edge shape, so nothing in this module has to change for it.

@@ -468,7 +468,9 @@ def detect_repeats(layers: list[dict], min_count: int = 2) -> list[dict]:
 def _ast_to_value(node: ast.AST) -> Any:
     """Convert an AST literal node to a Python value. Returns None for complex expressions."""
     if isinstance(node, ast.Constant):
-        return node.value
+        value = node.value
+        # Only what JSON can carry: a literal like 1e999 (infinity), 2j or b"" would break the whole response.
+        return value if isinstance(value, str | int) or (isinstance(value, float) and math.isfinite(value)) else None
     if isinstance(node, ast.Tuple | ast.List):
         vals = [_ast_to_value(e) for e in node.elts]
         return tuple(vals) if isinstance(node, ast.Tuple) else vals
@@ -2011,7 +2013,7 @@ def _dedupe_models(models: list[dict]) -> list[dict]:
     return kept
 
 
-async def extract_all_models(
+def extract_all_models(
     ml_model_files: list[dict],
     content_cache: dict[str, str] | BoundedContentCache | None = None,
     repo_root: str = "",
@@ -2026,7 +2028,6 @@ async def extract_all_models(
     Returns:
         List of NNModel-compatible dicts.
     """
-    import json as json_mod
     import os
 
     all_models: list[dict] = []
@@ -2050,16 +2051,14 @@ async def extract_all_models(
         if not content:
             continue
 
-        # Handle notebooks
-        if rel_path.endswith(".ipynb"):
-            try:
-                nb_json = json_mod.loads(content)
-                models = extract_models_from_notebook(nb_json, rel_path)
-            except (json_mod.JSONDecodeError, KeyError):
-                logger.warning(f"Failed to parse notebook {rel_path}")
-                continue
-        else:
-            models = extract_models_from_source(content, rel_path)
+        try:
+            if rel_path.endswith(".ipynb"):
+                models = extract_models_from_notebook(json.loads(content), rel_path)
+            else:
+                models = extract_models_from_source(content, rel_path)
+        except Exception as e:  # one odd file (nested past the parser's limits, say) costs only its own models
+            logger.warning(f"NN extraction skipped {rel_path}: {type(e).__name__}: {e}")
+            continue
 
         all_models.extend(models)
 

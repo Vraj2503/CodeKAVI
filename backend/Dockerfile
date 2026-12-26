@@ -30,7 +30,7 @@ COPY --from=builder /usr/local/bin /usr/local/bin
 
 COPY --chown=appuser:appuser . .
 
-RUN mkdir -p /app/cloned_repos /app/output/reports && chown -R appuser:appuser /app
+RUN mkdir -p /app/cloned_repos && chown -R appuser:appuser /app
 
 USER appuser
 

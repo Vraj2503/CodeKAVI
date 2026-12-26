@@ -337,6 +337,7 @@ export function ChatPanel({ repoData, sessionId }: ChatPanelProps) {
               }}
               placeholder={`Ask about ${repoData.repo_name}…`}
               disabled={isLoading || isLoadingHistory}
+              maxLength={4000}
               rows={1}
               className="w-full resize-none overflow-hidden bg-transparent py-3 pl-3.5 pr-16 text-[15px] leading-relaxed placeholder:text-muted-foreground/70 focus:outline-none"
             />

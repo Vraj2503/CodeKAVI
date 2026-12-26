@@ -28,11 +28,6 @@ export function setTextMeasurer(m: TextMeasurer | null): void {
   cache.clear();
 }
 
-/** Forget measured widths (fonts finished loading, or the faces changed). */
-export function clearTextCache(): void {
-  cache.clear();
-}
-
 /**
  * The estimate used without a canvas: Geist's advance widths, grouped. Mono is 0.6 em flat.
  * Close enough for layout to keep its shape; the canvas is used whenever it exists.
@@ -82,11 +77,6 @@ function resolveFamilies(): Record<FontKind, string> {
     if (mono) families.mono = `${mono}, ui-monospace, SFMono-Regular, monospace`;
   }
   return families;
-}
-
-/** The CSS font-family stacks the measurer uses (and the scene's CSS draws with). */
-export function fontFamilies(): Record<FontKind, string> {
-  return resolveFamilies();
 }
 
 export function textW(text: string, size: number, weight = 600, family: FontKind = "sans"): number {

@@ -92,3 +92,22 @@ def test_the_header_check_turns_an_expired_token_into_a_401():
 def test_the_best_effort_lookup_returns_none_for_a_bad_token():
     assert auth.try_get_user_id(f"Bearer {_hs(_claims(aud='anon'))}") is None
     assert auth.try_get_user_id(f"Bearer {_hs(_claims())}") == "user-123"
+
+
+@pytest.mark.parametrize(
+    ("configured", "sent", "allowed"),
+    [
+        ("s3cret", "Bearer s3cret", True),
+        ("s3cret", "Bearer wrong", False),
+        ("s3cret", "", False),
+        ("", "Bearer ", False),
+    ],
+)
+def test_metrics_need_the_configured_token(monkeypatch, configured, sent, allowed):
+    monkeypatch.setattr(auth.settings, "metrics_token", configured)
+    if allowed:
+        auth.require_metrics_token(sent)
+        return
+    with pytest.raises(HTTPException) as refused:
+        auth.require_metrics_token(sent)
+    assert refused.value.status_code == 404

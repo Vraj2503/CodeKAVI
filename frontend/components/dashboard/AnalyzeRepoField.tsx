@@ -22,8 +22,8 @@ import { Loader2 } from "lucide-react";
 import { REPO_INPUT_MAX_LENGTH, validateRepoUrl } from "@/lib/validation";
 
 interface AnalyzeRepoFieldProps {
-  /** Receives `owner/repo`, already validated and normalised. */
-  onAnalyze: (normalizedRepo: string) => void;
+  /** Receives the repository's https address, already validated. */
+  onAnalyze: (repoUrl: string) => void;
   /** True while an analysis is running elsewhere in the page. */
   loading?: boolean;
   /** A failure from the analysis itself, shown in the same slot. */
@@ -103,7 +103,7 @@ export function AnalyzeRepoField({
           value={value}
           onChange={(e) => handleChange(e.target.value)}
           onKeyDown={handleKeyDown}
-          placeholder="GitHub URL"
+          placeholder="Repository URL"
           maxLength={REPO_INPUT_MAX_LENGTH}
           spellCheck={false}
           autoComplete="off"
@@ -130,7 +130,7 @@ export function AnalyzeRepoField({
         </p>
       ) : (
         <p id="analyze-repo-hint" className="db-hint">
-          A GitHub URL, an SSH remote, or <code>owner/repo</code>.
+          A GitHub, GitLab or Bitbucket URL, an SSH remote, or <code>owner/repo</code>.
         </p>
       )}
     </form>

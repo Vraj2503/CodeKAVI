@@ -66,26 +66,3 @@ class FileProfile(BaseModel):
     # line number fits inside it; `loc` counts code only. None: the text wasn't read.
     lines: int | None = None
     model_config = {"extra": "allow"}
-
-
-class AnalysisResult(BaseModel):
-    success: bool
-    repo_id: str
-    repo_name: str
-    owner: str
-    github_url: str
-
-    files: list[dict[str, Any]]
-    languages: dict[str, int]
-    total_files: int
-    total_lines: int
-
-    dependencies: dict[str, Any]
-    file_profiles: list[dict[str, Any]]
-
-    graph_json: str
-    mermaid_file: str
-    module_graph: dict[str, Any]
-    cycles: list[list[str]]
-
-    model_config = {"extra": "allow"}

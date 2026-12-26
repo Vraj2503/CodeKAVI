@@ -38,7 +38,7 @@ export function AppRail({ repoId, open, onClose, onDetails, compact }: { repoId:
           <small>Repository</small>
           <button onClick={() => { onClose(); onDetails(); }} className="wb-repo-name" title={repoData?.repo_name}>{repoData?.repo_name || "Repository"} <ChevronDown size={15}/></button>
           <div className="wb-mono truncate">{repoData?.owner || "Loading…"}{repoData ? " / " + repoData.total_files + " files" : ""}</div>
-          {repoData?.github_url && <a className="wb-repo-source" href={repoData.github_url} target="_blank" rel="noreferrer">View on GitHub <ExternalLink size={12}/></a>}
+          {repoData?.github_url && <a className="wb-repo-source" href={repoData.github_url} target="_blank" rel="noreferrer">View source <ExternalLink size={12}/></a>}
         </div>
         <nav className="wb-nav" aria-label="Views">
           {views.map(v => <div key={v.key}>

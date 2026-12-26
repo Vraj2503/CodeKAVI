@@ -1,11 +1,10 @@
 """
-routes/analyze.py — Repo analysis, graph export, and cleanup endpoints.
+routes/analyze.py — Repo analysis, restore, and cleanup endpoints.
 
 Endpoints:
-    POST   /analyze             — Clone a GitHub repo and return full analysis.
-    POST   /analyze/stream      — SSE streaming version with stage-by-stage progress.
-    GET    /graph/{repo_id}     — Get dependency graph in a specific format.
-    DELETE /cleanup/{repo_id}   — Remove a previously cloned repo.
+    POST   /analyze/stream      — Clone a repo and analyze it, reporting each stage as it starts (SSE).
+    GET    /restore/{repo_id}   — Load an earlier analysis.
+    DELETE /cleanup/{repo_id}   — Delete an analysis and everything kept for it.
 """
 
 import asyncio
@@ -19,28 +18,23 @@ from dataclasses import dataclass
 from functools import partial
 from typing import Any
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
 from fastapi.encoders import jsonable_encoder
-from fastapi.responses import PlainTextResponse, StreamingResponse
+from fastapi.responses import StreamingResponse
 
-from rune.analyzer import analyze_dependencies, patch_dep_graph
+from rune.analyzer import analyze_dependencies
 from rune.auth import verify_supabase_token
 from rune.cache import PIPELINE_VERSION, AnalysisCache
 from rune.classifier import classify_files, summarize_roles
 from rune.cloner import cleanup_repo, clone_repo, parse_repo_url
 from rune.config import shown_in_views
 from rune.embedding import configured_index_embedding, indexing_embedding_is_configured
+from rune.exceptions import CloneError
 from rune.fact_store import facts_repo_id, shape_file_facts
 from rune.file_selector import SmartFileSelector
 from rune.file_summaries import summarize_files
-from rune.fingerprint import ChangeClassification
-from rune.graph import (
-    build_module_graph,
-    detect_cycles,
-    export_dot,
-    export_graph_json,
-    export_mermaid,
-)
+from rune.fingerprint import change_map, fingerprint_repo, load_fingerprints, save_fingerprints
+from rune.graph import build_module_graph, export_graph_json
 from rune.index_status import COMPLETE, NOT_CONFIGURED, PENDING, make_status, resolve_index_status
 from rune.indexer import index_recipe, index_repository_and_record
 from rune.limiter import per_minute
@@ -50,7 +44,7 @@ from rune.pipeline_models import DepGraph
 from rune.routes._errors import internal_error, scrub_message
 from rune.routes.dependencies import get_cache
 from rune.schemas import AnalyzeRequest
-from rune.session import assert_repo_owner, ensure_repo_loaded, save_analysis
+from rune.session import delete_analysis, ensure_repo_loaded, save_analysis
 from rune.settings import settings
 from rune.symbol_graph import build_symbol_graph
 from rune.tour.calls import build_calls
@@ -93,18 +87,13 @@ router = APIRouter()
 
 @dataclass
 class PipelineResult:
-    """Output of ``_run_pipeline`` — everything /analyze and /analyze/stream need
-    to build their (differently-shaped) response and cache entry."""
+    """Output of ``_run_pipeline``: what /analyze/stream needs for its response and cache entry."""
 
     dep_data: DepGraph
-    dep_data_dict: dict
     file_profiles: list
-    file_profiles_dicts: list
     role_summary: dict
     graph_json: dict
     module_graph: dict
-    cycles_data: dict
-    mermaid: dict  # {"file_level": str, "module_level": str} — unified shape (IMPL-13/B-3)
     selected_files: list
     nn_models: list
     symbol_graph: dict
@@ -116,87 +105,45 @@ async def _run_pipeline(
     repo_data,
     content_cache_dict: dict,
     fingerprints: dict,
-    change_class: ChangeClassification,
     cache: AnalysisCache,
-    user_id: str,
 ):
-    """Shared dependency-analysis → classify → NN-extract → graph-export →
-    select pipeline used by both /analyze and /analyze/stream.
+    """Dependency analysis → classify → NN-extract → graph-export → select.
 
-    The two routes differ only in emit strategy (IMPL-13): this yields
-    ``(stage, progress, message, data)`` tuples right before each stage's work
-    starts, so a caller can stop advancing the generator (e.g. on client
+    Yields ``(stage, progress, message, data)`` tuples right before each stage's
+    work starts, so a caller can stop advancing the generator (e.g. on client
     disconnect) and the not-yet-started stage simply never runs. The final
     yield is ``("__result__", 100, "", PipelineResult)``.
     """
-    from rune.fingerprint import save_fingerprints
     from rune.metrics import analysis_stage_timer
 
-    await _run_sync(save_fingerprints, repo_id, clone_info["clone_path"], fingerprints)
-
-    dep_data = None
-    if change_class == ChangeClassification.PARTIAL_UPDATE:
-        try:
-            cached_result, _ = await _run_sync(ensure_repo_loaded, repo_id, cache, user_id)
-            if cached_result and "dep_data" in cached_result and "file_profiles" in cached_result:
-                logger.info(f"PARTIAL_UPDATE detected for {repo_id}. Merging changed files.")
-                changed_paths = {path for path, fp in fingerprints.items() if fp.change_type in ("STRUCTURAL", "NEW")}
-                _cached_rd = cached_result.get("repo_data", {})
-                _cached_rd_dict = _cached_rd if isinstance(_cached_rd, dict) else _cached_rd.model_dump()
-                deleted_paths = {f["path"] for f in _cached_rd_dict.get("files", []) if f["path"] not in fingerprints}
-
-                partial_files = [f for f in repo_data.files if f.path in changed_paths]
-                partial_dep = await _run_sync(
-                    analyze_dependencies, clone_info["clone_path"], partial_files, content_cache_dict
-                )
-
-                cached_dep_graph = DepGraph(**cached_result["dep_data"])
-                known_files = {f.path for f in repo_data.files}
-
-                dep_data = patch_dep_graph(
-                    cached_dep_graph,
-                    partial_dep,
-                    changed_paths,
-                    deleted_paths,
-                    known_files,
-                    clone_info["clone_path"],
-                    content_cache_dict,
-                )
-            else:
-                logger.warning("PARTIAL_UPDATE failed to load cache. Falling back to FULL_UPDATE.")
-        except Exception as e:
-            logger.warning(f"PARTIAL_UPDATE exception: {e}. Falling back to FULL_UPDATE.")
+    await _run_sync(save_fingerprints, repo_id, fingerprints)
 
     content_cache = BoundedContentCache(settings.max_content_cache_bytes)
     for k, v in content_cache_dict.items():
         content_cache[k] = v
 
     yield ("analyzing", 40, "Analyzing dependencies…", None)
-    if dep_data is None:
-        start_time = time.perf_counter()
-        try:
-            with analysis_stage_timer("analyzing"):
-                dep_data = await _run_sync(
-                    analyze_dependencies, clone_info["clone_path"], repo_data.files, content_cache
-                )
-            duration = (time.perf_counter() - start_time) * 1000
-            logger.info(
-                f"Stage analyzing completed in {duration:.2f}ms", extra={"stage": "analyzing", "duration_ms": duration}
-            )
-        except Exception as e:
-            dep_data = DepGraph(
-                error=f"Dependency analysis failed: {e}",
-                edges=[],
-                adjacency={},
-                reverse_adjacency={},
-                file_imports={},
-                entry_points=[],
-                file_signals={},
-                central_files=[],
-                stats={},
-            )
-    else:
-        logger.info("Skipped full analyze_dependencies, using patched graph.")
+    start_time = time.perf_counter()
+    try:
+        with analysis_stage_timer("analyzing"):
+            dep_data = await _run_sync(analyze_dependencies, clone_info["clone_path"], repo_data.files, content_cache)
+        duration = (time.perf_counter() - start_time) * 1000
+        logger.info(
+            f"Stage analyzing completed in {duration:.2f}ms", extra={"stage": "analyzing", "duration_ms": duration}
+        )
+    except Exception as e:
+        logger.warning(f"Dependency analysis failed: {e}", exc_info=True)
+        dep_data = DepGraph(
+            error=f"Dependency analysis failed: {e}",
+            edges=[],
+            adjacency={},
+            reverse_adjacency={},
+            file_imports={},
+            entry_points=[],
+            file_signals={},
+            central_files=[],
+            stats={},
+        )
 
     yield ("analyzing", 60, "Classifying file roles…", None)
     start_time = time.perf_counter()
@@ -242,10 +189,8 @@ async def _run_pipeline(
     try:
         if ml_model_files and content_cache:
             try:
-                nn_models = await extract_all_models(
-                    ml_model_files,
-                    content_cache=content_cache,
-                    repo_root=clone_info["clone_path"],
+                nn_models = await _run_sync(
+                    extract_all_models, ml_model_files, content_cache=content_cache, repo_root=clone_info["clone_path"]
                 )
             except Exception as e:
                 logger.warning(f"NN extraction failed: {e}")
@@ -268,11 +213,10 @@ async def _run_pipeline(
                 export_graph_json, dep_data_dict, file_profiles_dicts, max_nodes=settings.graph_max_nodes
             )
             module_graph_future = _run_sync(build_module_graph, dep_data_dict, file_profiles_dicts)
-            cycles_future = _run_sync(detect_cycles, dep_data_dict)
             symbol_graph_future = _run_sync(build_symbol_graph, symbols_by_file, file_profiles_dicts, dep_data_dict)
 
             results = await asyncio.gather(
-                graph_json_future, module_graph_future, cycles_future, symbol_graph_future, return_exceptions=True
+                graph_json_future, module_graph_future, symbol_graph_future, return_exceptions=True
             )
 
             graph_json = (
@@ -283,18 +227,7 @@ async def _run_pipeline(
             module_graph = (
                 results[1] if isinstance(results[1], dict) else {"error": f"Module graph failed: {results[1]}"}
             )
-            cycles_data = (
-                results[2]
-                if isinstance(results[2], dict)
-                else {"has_cycles": False, "cycles": [], "summary": f"Detection failed: {results[2]}"}
-            )
-            symbol_graph = results[3] if isinstance(results[3], dict) else _empty_symbol_graph(results[3])
-
-            try:
-                mermaid_file = await _run_sync(export_mermaid, graph_json)
-            except Exception as e:
-                logger.warning(f"Mermaid export failed: {e}")
-                mermaid_file = ""
+            symbol_graph = results[2] if isinstance(results[2], dict) else _empty_symbol_graph(results[2])
         duration = (time.perf_counter() - start_time) * 1000
         logger.info(
             f"Stage graphing completed in {duration:.2f}ms", extra={"stage": "graphing", "duration_ms": duration}
@@ -302,9 +235,7 @@ async def _run_pipeline(
     except Exception as e:
         logger.warning(f"Graph export failed: {e}")
         graph_json = {"error": f"Graph export failed: {e}", "nodes": [], "edges": []}
-        mermaid_file = ""
         module_graph = {"error": f"Module graph failed: {e}"}
-        cycles_data = {"has_cycles": False, "cycles": [], "summary": f"Detection failed: {e}"}
         symbol_graph = _empty_symbol_graph(e)
 
         dep_data_dict = dep_data.model_dump()
@@ -326,13 +257,6 @@ async def _run_pipeline(
         except Exception as e:
             logger.warning("Saving call traces for %s failed: %s", repo_id, e)
 
-    # B-3: unified mermaid shape — both routes now return {file_level, module_level}
-    # instead of /analyze's bare string vs /analyze/stream's dict.
-    mermaid = {
-        "file_level": mermaid_file,
-        "module_level": module_graph.get("mermaid", "") if isinstance(module_graph, dict) else "",
-    }
-
     yield ("selecting", 80, "Selecting key files…", None)
     selector = SmartFileSelector()
     start_time = time.perf_counter()
@@ -349,14 +273,10 @@ async def _run_pipeline(
 
     result = PipelineResult(
         dep_data=dep_data,
-        dep_data_dict=dep_data_dict,
         file_profiles=file_profiles,
-        file_profiles_dicts=file_profiles_dicts,
         role_summary=role_summary,
         graph_json=graph_json,
         module_graph=module_graph,
-        cycles_data=cycles_data,
-        mermaid=mermaid,
         selected_files=selected_files,
         nn_models=nn_models,
         symbol_graph=symbol_graph,
@@ -499,8 +419,6 @@ def _earlier_fingerprints(cache: AnalysisCache, user_id: str, owner: str, repo_n
     finds the one before it through the user's history (sessions). The fingerprints live on this
     server's disk: after a redeploy they're gone, and the Tour says it's a first analysis.
     """
-    from rune.fingerprint import load_fingerprints
-
     try:
         sb = cache.supabase_client()
         if sb is None:
@@ -563,12 +481,10 @@ async def _reuse_unchanged_commit(
 ) -> dict:
     """Answer from an earlier analysis of this exact commit, made by this pipeline.
 
-    T4.4 shared analyses across users on /analyze only. T5 uses it on both
-    routes, because the stream re-analyzed an unchanged commit on every click
-    and re-embedded the repo into a duplicate vector set. Reused only when
-    that is as good as a fresh run: the index passes
-    ``_earlier_analysis_to_reuse`` and the facts come from this pipeline
-    (``PIPELINE_VERSION``).
+    Without it (T5), analyzing an unchanged commit again re-embedded the repo into
+    a duplicate vector set. Reused only when that is as good as a fresh run: the
+    index passes ``_earlier_analysis_to_reuse`` and the facts come from this
+    pipeline (``PIPELINE_VERSION``).
 
     This request's repo_id then gets a copy of the analysis, owned by this
     user, with ``vector_repo_id`` pointing at the vectors. Nothing is
@@ -598,12 +514,15 @@ async def _reuse_unchanged_commit(
     shared.update(
         repo_name=clone_info["repo_name"],
         owner=clone_info["owner"],
+        github_url=github_url,
         owner_user_id=user_id,
         _origin_repo_id=origin_repo_id,
         vector_repo_id=earlier.vector_repo_id,
         vector_index_status=earlier.index_status,
         repo_signature=signature,
     )
+    if earlier_record.get("owner_user_id") != user_id:
+        shared["last_change_map"] = None  # what changed since that user's earlier analysis, not this one's
     await _run_sync(save_analysis, repo_id, clone_info["clone_path"], shared, cache)
     repo_data = earlier_record.get("repo_data", {}) or {
         "total_files": 0,
@@ -628,227 +547,9 @@ async def _reuse_unchanged_commit(
         "role_summary": earlier_record.get("role_summary", {}),
         "graph": earlier_record.get("graph_json", {}),
         "module_graph": earlier_record.get("module_graph", {}),
-        "cycles": {"has_cycles": False, "cycles": []},
-        "mermaid": {"file_level": "", "module_level": ""},
         "nn_models": earlier_record.get("nn_models", []),
         "index_status": await resolve_index_status(cache, shared, repo_id),
     }
-
-
-@router.post("/analyze", dependencies=[Depends(per_minute(5))])
-async def analyze(
-    request: Request,
-    body: AnalyzeRequest,
-    background_tasks: BackgroundTasks,
-    cache: AnalysisCache = Depends(get_cache),
-    user_id: str = Depends(verify_supabase_token),
-):
-    """Clone a GitHub repo and return its file metadata."""
-    github_url = body.github_url.strip()
-
-    # Validate URL format
-    try:
-        parse_repo_url(github_url)
-    except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e)) from e
-
-    # Clone the repository (blocking I/O)
-    from rune.metrics import analysis_stage_timer  # T4.3 — Prometheus stage timing
-
-    start_time = time.perf_counter()
-    try:
-        # L-09: clone_repo() blocks on git subprocess I/O, not CPU, so it
-        # runs on the io executor (_run_sync's default) rather than the
-        # separate cpu executor reserved for parsing/analysis work.
-        with analysis_stage_timer("cloning"):
-            clone_info = await _run_sync(clone_repo, github_url)
-        duration = (time.perf_counter() - start_time) * 1000
-        logger.info(f"Stage cloning completed in {duration:.2f}ms", extra={"stage": "cloning", "duration_ms": duration})
-    except Exception as e:
-        raise internal_error(e, context="clone failed") from e
-
-    repo_id = clone_info["repo_id"]
-    token = repo_id_ctx.set(repo_id)
-
-    signature = clone_info.get("repo_signature") if isinstance(clone_info, dict) else None
-    earlier = await _earlier_analysis_to_reuse(cache, clone_info, force=body.force)
-    if earlier is not None and earlier.reusable_whole:
-        _write_missing_summaries(earlier, background_tasks, request.app.state.task_registry, cache, user_id)
-        return await _reuse_unchanged_commit(cache, clone_info, user_id, github_url, earlier)
-    if earlier is not None:
-        _log_index_kept(earlier)
-
-    try:
-        # Traverse and collect metadata
-        start_time = time.perf_counter()
-        try:
-            with analysis_stage_timer("traversing"):
-                repo_data = await _run_sync(traverse_repo, clone_info["clone_path"])
-            duration = (time.perf_counter() - start_time) * 1000
-            logger.info(
-                f"Stage traversing completed in {duration:.2f}ms",
-                extra={"stage": "traversing", "duration_ms": duration},
-            )
-        except Exception as e:
-            safe_cleanup(clone_info["clone_path"])
-            raise internal_error(e, context="traverse failed") from e
-
-        # Build initial content cache from traverser
-        content_cache_dict = {}
-        for f in repo_data.files:
-            if f.content is not None:
-                content_cache_dict[f.path] = f.content
-                f.content = None
-
-        # Fingerprint check for incremental analysis
-        from rune.fingerprint import change_map, compare_and_classify_repo, load_fingerprints
-
-        # What the incremental pipeline compares with: this analysis id's own fingerprints (a re-run).
-        previous = await _run_sync(load_fingerprints, repo_id)
-        # What the Tour's "what changed" compares with: those, else the user's latest earlier analysis
-        # of the same repository. None at all: no change map, and the Tour says it's the first analysis.
-        baseline = previous or await _run_sync(
-            _earlier_fingerprints, cache, user_id, clone_info["owner"], clone_info["repo_name"], repo_id
-        )
-        fingerprints, _deleted, change_class = await _run_sync(
-            compare_and_classify_repo,
-            repo_id,
-            clone_info["clone_path"],
-            repo_data.files,
-            content_cache_dict,
-            cached=previous,
-        )
-
-        if change_class == ChangeClassification.SKIP:
-            try:
-                cached_result, _ = await _run_sync(ensure_repo_loaded, repo_id, cache, user_id)
-                if cached_result:
-                    logger.info(f"Skipping analysis for {repo_id}: NO STRUCTURAL CHANGES.")
-                    _cached_rd = cached_result.get("repo_data", repo_data)
-                    _cached_rd_dict = _cached_rd if isinstance(_cached_rd, dict) else _cached_rd.model_dump()
-                    return {
-                        "success": True,
-                        "repo_id": repo_id,
-                        "repo_name": clone_info["repo_name"],
-                        "owner": clone_info["owner"],
-                        "github_url": github_url,
-                        **_cached_rd_dict,
-                        "dependencies": cached_result.get("dep_data", {}),
-                        "file_profiles": cached_result.get("file_profiles", []),
-                        "role_summary": cached_result.get("role_summary", {}),
-                        "graph": cached_result.get("graph_json", {}),
-                        "module_graph": cached_result.get("module_graph", {}),
-                        "cycles": {"has_cycles": False, "cycles": []},  # Default fallback
-                        "mermaid": {"file_level": "", "module_level": ""},
-                        "nn_models": cached_result.get("nn_models", []),
-                    }
-            except Exception as e:
-                logger.warning(f"Failed to load cached analysis despite no structural changes: {e}")
-
-        # IMPL-13: shared with /analyze/stream via _run_pipeline so the two
-        # routes' dependency/classify/graph/select stages can't drift apart.
-        pipeline_result: PipelineResult | None = None
-        async for stage, _progress, _message, data in _run_pipeline(
-            repo_id, clone_info, repo_data, content_cache_dict, fingerprints, change_class, cache, user_id
-        ):
-            if stage == "__result__":
-                pipeline_result = data
-        assert pipeline_result is not None
-
-        dep_data_dict = pipeline_result.dep_data_dict
-        file_profiles_dicts = pipeline_result.file_profiles_dicts
-        role_summary = pipeline_result.role_summary
-        graph_json = pipeline_result.graph_json
-        module_graph = pipeline_result.module_graph
-        cycles_data = pipeline_result.cycles_data
-        mermaid = pipeline_result.mermaid
-        nn_models = pipeline_result.nn_models
-
-        # L-15: gate on the credentials indexing actually uses (Cloudflare
-        # embeddings + Zilliz), not gemini_api_key — otherwise we schedule an
-        # index task that is guaranteed to no-op when Cloudflare creds are unset.
-        indexing_enabled = bool(settings.zilliz_uri and indexing_embedding_is_configured())
-
-        # Store session and results in 3-tier cache (memory + Redis + Supabase)
-        result_data = {
-            "repo_name": clone_info["repo_name"],
-            "owner": clone_info["owner"],
-            "owner_user_id": user_id,
-            "repo_data": repo_data,
-            "dep_data": pipeline_result.dep_data,
-            "file_profiles": pipeline_result.file_profiles,
-            "role_summary": role_summary,
-            "graph_json": graph_json,
-            "module_graph": module_graph,
-            "selected_files": pipeline_result.selected_files,
-            "nn_models": nn_models,
-            # Cached, not returned in the response body — /visualize/knowledge
-            # serves it from here, and the browser already receives file_profiles
-            # in full without a second per-symbol payload on top.
-            "symbol_graph": pipeline_result.symbol_graph,
-            # H-01: pin this result to its origin repo_id so cross-user
-            # signature dedup (T4.4) can never rebind the signature index
-            # to a requester's repo_id whose result was never cached.
-            "_origin_repo_id": repo_id,
-            # T5: lets a later analysis of this commit find and reuse it
-            # after a restart, when the in-memory signature index is gone.
-            "repo_signature": signature,
-            # T28: a later analysis of this commit reuses these facts only if
-            # the same pipeline would produce them.
-            "pipeline_version": PIPELINE_VERSION,
-            # H1: the Tour's changes input — what changed since the user's earlier analysis
-            # of this repository (see `baseline`). None when there's none to compare with,
-            # which the Tour shows as "no earlier analysis" rather than "nothing
-            # changed" (what an empty dict here would mean).
-            # Deleted paths (in the old fingerprint cache, gone from
-            # current_files) are marked "DELETED" — they have no graph node
-            # to become a step, but assemble_diff_tour counts them for H4's banner.
-            "last_change_map": change_map(baseline, fingerprints) if baseline else None,
-            **_index_fields(earlier, indexing_enabled),
-        }
-        # H-02: route through the task registry so shutdown can wait for this
-        # to actually finish before draining the executors it runs on.
-        task_registry = request.app.state.task_registry
-        background_tasks.add_task(
-            task_registry.wrap(save_analysis), repo_id, clone_info["clone_path"], result_data, cache
-        )
-
-        # T4.4 — register cross-user signature so subsequent callers probing
-        # this commit at this SHA skip the pipeline.
-        if signature:
-            await _run_sync(cache.register_signature, signature, repo_id)
-
-        # Index repository for RAG in the background (prevents proxy timeouts),
-        # unless this commit's earlier index is kept (T28); write the file
-        # summaries (T34) beside it.
-        jobs: list[Callable[[], Awaitable[None]]] = []
-        if indexing_enabled and earlier is None:
-            jobs.append(
-                partial(index_repository_and_record, repo_id, file_profiles_dicts, clone_info["clone_path"], cache)
-            )
-        jobs.append(partial(summarize_files, repo_id, result_data, cache, user_id))
-        background_tasks.add_task(task_registry.wrap(_run_concurrently), *jobs)
-
-        final_result = {
-            "success": True,
-            "repo_id": repo_id,
-            "repo_name": clone_info["repo_name"],
-            "owner": clone_info["owner"],
-            "github_url": github_url,
-            **repo_data.model_dump(),
-            "dependencies": dep_data_dict,
-            "file_profiles": file_profiles_dicts,
-            "role_summary": role_summary,
-            "graph": graph_json,
-            "module_graph": module_graph,
-            "cycles": cycles_data,
-            "mermaid": mermaid,
-            "nn_models": nn_models,
-            "index_status": await resolve_index_status(cache, result_data, repo_id),
-        }
-        return final_result
-    finally:
-        repo_id_ctx.reset(token)
 
 
 # ── SSE Streaming Analysis ──
@@ -924,10 +625,7 @@ async def analyze_stream(
     cache: AnalysisCache = Depends(get_cache),
     user_id: str = Depends(verify_supabase_token),
 ):
-    """
-    SSE streaming version of /analyze.
-    Yields progress events as each stage completes, then the final result.
-    """
+    """Clone a repo and analyze it. Yields a progress event as each stage starts, then the final result."""
     github_url = body.github_url.strip()
 
     try:
@@ -956,6 +654,10 @@ async def analyze_stream(
             logger.info(
                 f"Stage cloning completed in {duration:.2f}ms", extra={"stage": "cloning", "duration_ms": duration}
             )
+        except CloneError as e:
+            logger.warning(f"Cloning failed: {e.message} {e.detail or ''}")
+            yield _sse_event("error", 0, e.message, seq=_next_seq(seq_box))
+            return
         except Exception as e:
             message = scrub_message(e, context="stream clone failed")
             yield _sse_event("error", 0, f"Failed to clone repository: {message}", seq=_next_seq(seq_box))
@@ -1014,47 +716,18 @@ async def analyze_stream(
                     content_cache_dict[f.path] = f.content
                     f.content = None
 
-            # Fingerprint check for incremental analysis
-            from rune.fingerprint import change_map, compare_and_classify_repo, load_fingerprints
-
-            # What the incremental pipeline compares with: this analysis id's own fingerprints (a re-run).
-            previous = await _run_sync(load_fingerprints, repo_id)
-            # What the Tour's "what changed" compares with: those, else the user's latest earlier analysis
-            # of the same repository. None at all: no change map, and the Tour says it's the first analysis.
-            baseline = previous or await _run_sync(
+            # What the Tour's "what changed" compares with: the user's latest earlier analysis of the
+            # same repository. None at all: no change map, and the Tour says it's the first analysis.
+            baseline = await _run_sync(
                 _earlier_fingerprints, cache, user_id, clone_info["owner"], clone_info["repo_name"], repo_id
             )
-            fingerprints, _deleted, change_class = await _run_sync(
-                compare_and_classify_repo,
-                repo_id,
-                clone_info["clone_path"],
-                repo_data.files,
-                content_cache_dict,
-                cached=previous,
+            fingerprints = await _run_sync(
+                fingerprint_repo, clone_info["clone_path"], repo_data.files, content_cache_dict, baseline
             )
 
-            if change_class == ChangeClassification.SKIP:
-                try:
-                    cached_result, _ = await _run_sync(ensure_repo_loaded, repo_id, cache, user_id)
-                    if cached_result:
-                        logger.info(f"Skipping analysis for {repo_id}: NO STRUCTURAL CHANGES.")
-                        yield _sse_event(
-                            "analyzing",
-                            100,
-                            "No structural changes. Using cached analysis!",
-                            seq=_next_seq(seq_box),
-                        )
-                        return
-                except Exception as e:
-                    logger.warning(f"Failed to load cached analysis despite no structural changes: {e}")
-
-            # Stages 3-6 (analyzing/classifying/graphing/selecting), including the
-            # PARTIAL_UPDATE merge and fingerprint save, are shared with /analyze
-            # via _run_pipeline (IMPL-13) so the two routes can't drift apart.
+            # Stages 3-6: analyzing, classifying, graphing, selecting.
             pipeline_result: PipelineResult | None = None
-            pipeline_gen = _run_pipeline(
-                repo_id, clone_info, repo_data, content_cache_dict, fingerprints, change_class, cache, user_id
-            )
+            pipeline_gen = _run_pipeline(repo_id, clone_info, repo_data, content_cache_dict, fingerprints, cache)
             try:
                 async for stage, progress, message, data in pipeline_gen:
                     if stage == "__result__":
@@ -1074,18 +747,20 @@ async def analyze_stream(
             role_summary = pipeline_result.role_summary
             graph_json = pipeline_result.graph_json
             module_graph = pipeline_result.module_graph
-            cycles_data = pipeline_result.cycles_data
-            mermaid_code = pipeline_result.mermaid
             selected_files = pipeline_result.selected_files
             nn_models = pipeline_result.nn_models
 
-            # L-15: gate on the credentials indexing actually uses.
+            # L-15: gate on the credentials indexing actually uses (Cloudflare
+            # embeddings + Zilliz), not gemini_api_key — otherwise we schedule an
+            # index task that is guaranteed to no-op when Cloudflare creds are unset.
             indexing_enabled = bool(settings.zilliz_uri and indexing_embedding_is_configured())
 
             # Store session and results in 3-tier cache
             stream_result_data = {
                 "repo_name": clone_info["repo_name"],
                 "owner": clone_info["owner"],
+                # The Tour and the report link to the code, and "Re-analyze" starts from it.
+                "github_url": github_url,
                 "owner_user_id": user_id,
                 "repo_data": repo_data,
                 "dep_data": dep_data,
@@ -1095,17 +770,28 @@ async def analyze_stream(
                 "module_graph": module_graph,
                 "selected_files": selected_files,
                 "nn_models": nn_models,
-                # See non-streaming /analyze — cached for /visualize/knowledge only.
+                # Cached, not returned in the response body — /visualize/knowledge
+                # serves it from here, and the browser already receives file_profiles
+                # in full without a second per-symbol payload on top.
                 "symbol_graph": pipeline_result.symbol_graph,
-                # H-01: see non-streaming /analyze — pins dedup to the origin repo_id.
+                # H-01: pin this result to its origin repo_id so cross-user
+                # signature dedup (T4.4) can never rebind the signature index
+                # to a requester's repo_id whose result was never cached.
                 "_origin_repo_id": repo_id,
-                # T5, T28: see non-streaming /analyze.
+                # T5: lets a later analysis of this commit find and reuse it
+                # after a restart, when the in-memory signature index is gone.
                 "repo_signature": signature,
+                # T28: a later analysis of this commit reuses these facts only if
+                # the same pipeline would produce them.
                 "pipeline_version": PIPELINE_VERSION,
-                # H1: see non-streaming /analyze — the Tour's changes input, including
-                # deleted paths for H4's banner (see comment there).
+                # H1: the Tour's changes input — what changed since the user's earlier analysis
+                # of this repository (see `baseline`). None when there's none to compare with,
+                # which the Tour shows as "no earlier analysis" rather than "nothing
+                # changed" (what an empty dict here would mean).
+                # Deleted paths (in the old fingerprint cache, gone from
+                # current_files) are marked "DELETED" — they have no graph node
+                # to become a step, but assemble_diff_tour counts them for H4's banner.
                 "last_change_map": change_map(baseline, fingerprints) if baseline else None,
-                # See non-streaming /analyze.
                 **_index_fields(earlier, indexing_enabled),
             }
             # H-02: route through the task registry so shutdown can wait for
@@ -1153,8 +839,6 @@ async def analyze_stream(
                 "role_summary": role_summary,
                 "graph": graph_json,
                 "module_graph": module_graph,
-                "cycles": cycles_data,
-                "mermaid": mermaid_code,
                 "nn_models": nn_models,
                 "index_status": await resolve_index_status(cache, stream_result_data, repo_id),
             }
@@ -1167,6 +851,12 @@ async def analyze_stream(
                 "result": result,
             }
             yield _sse_event("complete", 100, "Analysis complete!", data=final_data, seq=final_seq)
+        except Exception as e:
+            # Whatever a stage didn't handle: say so, instead of a stream that just stops.
+            message = scrub_message(e, context="stream analysis failed")
+            if not background_tasks.tasks:  # otherwise they still read the clone
+                safe_cleanup(clone_info["clone_path"])
+            yield _sse_event("error", 0, f"Analysis failed: {message}", seq=_next_seq(seq_box))
         finally:
             repo_id_ctx.reset(token)
 
@@ -1179,53 +869,6 @@ async def analyze_stream(
             "X-Accel-Buffering": "no",
         },
     )
-
-
-@router.get("/graph/{repo_id}", dependencies=[Depends(per_minute(30))])
-async def get_graph(
-    request: Request,
-    repo_id: str,
-    format: str = Query("json", description="Export format: json, dot, mermaid, module"),
-    depth: int = Query(1, description="Directory depth for module grouping (1-3)", ge=1, le=3),
-    max_nodes: int = Query(50, description="Max nodes for Mermaid diagrams", ge=10, le=200),
-    cache: AnalysisCache = Depends(get_cache),
-    user_id: str = Depends(verify_supabase_token),
-):
-    """
-    Retrieve the dependency graph for a previously analyzed repo
-    in a specific export format.
-    """
-    try:
-        result, _ = await _run_sync(ensure_repo_loaded, repo_id, cache, user_id)
-    except HTTPException:
-        raise
-    except Exception as e:
-        raise internal_error(e, context="get_graph: failed to load repo") from e
-
-    if not result:
-        raise HTTPException(status_code=404, detail="Repo not found. Run /api/analyze first.")
-
-    dep_data = result["dep_data"]
-    file_profiles = result["file_profiles"]
-    graph_json = result["graph_json"]
-
-    if format == "json":
-        return graph_json
-
-    elif format == "dot":
-        dot_str = export_dot(graph_json, title=f"Dependencies — {repo_id}")
-        return PlainTextResponse(content=dot_str, media_type="text/vnd.graphviz")
-
-    elif format == "mermaid":
-        mermaid_str = export_mermaid(graph_json, max_nodes=max_nodes)
-        return PlainTextResponse(content=mermaid_str, media_type="text/plain")
-
-    elif format == "module":
-        module_data = build_module_graph(dep_data, file_profiles, depth=depth)
-        return module_data
-
-    else:
-        raise HTTPException(status_code=400, detail=f"Unknown format: {format}. Use json, dot, mermaid, or module.")
 
 
 @router.get("/restore/{repo_id}", dependencies=[Depends(per_minute(30))])
@@ -1256,6 +899,7 @@ async def restore_repo(
         "repo_id": repo_id,
         "repo_name": result.get("repo_name", ""),
         "owner": result.get("owner", ""),
+        "github_url": result.get("github_url", ""),
         **repo_data,
         "dependencies": dep_data,
         "file_profiles": result.get("file_profiles", []),
@@ -1290,19 +934,7 @@ async def cleanup(
     cache: AnalysisCache = Depends(get_cache),
     user_id: str = Depends(verify_supabase_token),
 ):
-    """Remove a previously cloned repo by its ID."""
-    existing = await _run_sync(cache.get, repo_id)
-    if existing:
-        assert_repo_owner(existing, user_id)
-
-    clone_path = await _run_sync(cache.get_session_path, repo_id)
-    await _run_sync(cache.delete, repo_id)
-    await _run_sync(cache.delete_session, repo_id)
-    if clone_path:
-        try:
-            await _run_sync(cleanup_repo, clone_path)
-        except Exception as e:
-            logger.warning(f"cleanup_repo failed for {repo_id} at {clone_path}: {e}")
-            return {"success": True, "message": f"Repo {repo_id} data cleared (disk cleanup failed: {e})."}
-        return {"success": True, "message": f"Repo {repo_id} cleaned up."}
-    raise HTTPException(status_code=404, detail="Session not found")
+    """Delete one of the user's analyses, with everything kept for it."""
+    if not await _run_sync(delete_analysis, repo_id, user_id, cache):
+        raise HTTPException(status_code=404, detail="Repo not found.")
+    return {"success": True, "message": f"Repo {repo_id} cleaned up."}

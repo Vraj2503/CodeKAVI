@@ -19,14 +19,6 @@ export function nodeBorderColor(kind: NodeKind | "group"): string {
   return catVar(KIND_SLOT[kind]);
 }
 
-export function nodeBackgroundColor(kind: NodeKind | "group"): string {
-  // Groups should not impose a heavy translucent fill — keep them visually
-  // unobtrusive so child nodes remain readable. Use transparent background
-  // and rely on borders/labels for grouping.
-  if (kind === "group") return "transparent";
-  return catVar(KIND_SLOT[kind], 0.06);
-}
-
 // Edge type → categorical color slot
 const EDGE_SLOT: Record<EdgeKind, number> = {
   http: 0,   // viz-cat-1

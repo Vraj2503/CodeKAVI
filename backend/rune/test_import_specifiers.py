@@ -1,16 +1,22 @@
 """T14/T15: an import edge carries the names it imports, so a view can say what crosses it."""
 
+import pytest
+
 from rune.analyzer import analyze_dependencies
+from rune.fingerprint import fingerprint_repo
 from rune.graph_assembler import _aggregate_edges
 from rune.traverser import traverse_repo
 
 
-def _graph(root, files: dict[str, str]):
+def _graph(root, files: dict[str, str], *, fingerprinted: bool = False):
     for rel, text in files.items():
         path = root / rel
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8")
-    return analyze_dependencies(str(root), traverse_repo(str(root)).files)
+    found = traverse_repo(str(root)).files
+    if fingerprinted:
+        fingerprint_repo(str(root), found)
+    return analyze_dependencies(str(root), found)
 
 
 def _edge(graph, source, target) -> dict:
@@ -67,7 +73,9 @@ def test_a_python_from_import_of_a_module_links_the_module_file(tmp_path):
     assert "specifiers" not in _edge(graph, source, "backend/app/crud.py")
 
 
-def test_a_js_import_names_its_default_named_and_namespace_bindings(tmp_path):
+# An analysis fingerprints the repo first and hands those imports on; a re-analysis from the clone doesn't.
+@pytest.mark.parametrize("fingerprinted", [True, False])
+def test_a_js_import_names_its_default_named_and_namespace_bindings(tmp_path, fingerprinted):
     graph = _graph(
         tmp_path,
         {
@@ -80,6 +88,7 @@ def test_a_js_import_names_its_default_named_and_namespace_bindings(tmp_path):
             ),
             "web/styles.css": "body {}\n",
         },
+        fingerprinted=fingerprinted,
     )
 
     assert _edge(graph, "web/page.tsx", "web/api.ts")["specifiers"] == ["client", "fetchRepo"]

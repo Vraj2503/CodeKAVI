@@ -8,13 +8,15 @@ irreversible, so every way the job could mistake "couldn't read" for
 """
 
 import logging
+import os
 import re
 from typing import Any, cast
 
 import pytest
 
+from rune import fingerprint
 from rune.cache import AnalysisCache
-from rune.vector_reclaim import reclaim_orphan_vectors, referenced_repo_ids
+from rune.vector_reclaim import delete_unlisted_fingerprints, reclaim_orphan_vectors, referenced_repo_ids
 
 OWN, BORROWED, SHARER, LISTED, MEMORY, REDIS = (f"{c * 11}{i}" for i, c in enumerate("abcdef"))
 ORPHAN_A, ORPHAN_B = "0123456789ab", "ba9876543210"
@@ -224,6 +226,23 @@ async def test_many_orphans_are_deleted_in_batches():
     assert report.sets_deleted == 122  # the 120 plus the two in every world
     assert len(collection.deletes) == 3
     assert _left(collection) == {OWN, BORROWED, LISTED, MEMORY, REDIS}
+
+
+def test_fingerprints_in_nobodys_list_go_after_a_day(tmp_path, monkeypatch):
+    monkeypatch.setattr(fingerprint, "_FINGERPRINT_DIR", str(tmp_path))
+    supabase = FakeSupabase(records=[], sessions=[{"repo_id": LISTED}])
+    cache = cast(AnalysisCache, FakeCache(supabase))
+    for repo_id in (LISTED, ORPHAN_A, ORPHAN_B):
+        (tmp_path / f"{repo_id}.json").write_text("{}")
+    for repo_id in (LISTED, ORPHAN_A):
+        os.utime(tmp_path / f"{repo_id}.json", (0, 0))
+
+    delete_unlisted_fingerprints(cache)
+    assert {p.stem for p in tmp_path.iterdir()} == {LISTED, ORPHAN_B}  # ORPHAN_B's analysis may still be running
+
+    supabase.tables["sessions"].rows = []
+    delete_unlisted_fingerprints(cache)
+    assert (tmp_path / f"{LISTED}.json").exists()  # an empty read deletes nothing
 
 
 def test_references_beyond_the_first_page_are_read():

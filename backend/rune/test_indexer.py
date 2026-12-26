@@ -58,14 +58,16 @@ class FakeZilliz:
     def __init__(self, collection: FakeCollection) -> None:
         self.collection = collection
         self.setup_error: Exception | None = None
+        self.threads: list[threading.Thread] = []  # that waited for Zilliz
 
     def setup_collection(self) -> FakeCollection:
+        self.threads.append(threading.current_thread())
         if self.setup_error:
             raise self.setup_error
         return self.collection
 
     def clear_repo(self, repo_id: str) -> None:
-        pass
+        self.threads.append(threading.current_thread())
 
 
 class FakeEmbedder:
@@ -149,6 +151,17 @@ def test_a_local_models_recipe_also_names_its_chunk_sizes(monkeypatch):
         "chunk_tokens": 384,
         "chunk_overlap_tokens": 32,
     }
+
+
+@pytest.mark.asyncio
+async def test_waiting_for_zilliz_never_holds_up_the_server(repo, fakes):
+    # Unreachable, it takes 10 seconds to give up; on the event loop's thread every other request waits too.
+    root, _, profiles = repo
+    _, _, zilliz = fakes
+
+    await indexer.index_repository(REPO_ID, profiles, root)
+
+    assert len(zilliz.threads) == 2 and threading.current_thread() not in zilliz.threads
 
 
 # ── Batch hand-off ──
