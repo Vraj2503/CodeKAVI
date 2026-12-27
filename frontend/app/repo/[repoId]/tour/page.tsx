@@ -1,11 +1,12 @@
 "use client";
 
+import { ContentLoader } from "@/components/twin-orbit";
 import dynamic from "next/dynamic";
 import { useParams } from "next/navigation";
 
 const TourView = dynamic(() => import("@/components/tour/TourView"), {
   ssr: false,
-  loading: () => <p className="m-auto text-sm text-muted-foreground" role="status">Opening Tour…</p>,
+  loading: () => <ContentLoader>Opening Tour…</ContentLoader>,
 });
 
 export default function TourPage() {

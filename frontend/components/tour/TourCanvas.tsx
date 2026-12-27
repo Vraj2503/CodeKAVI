@@ -1,18 +1,20 @@
 "use client";
 
+import { TwinOrbit } from "@/components/twin-orbit";
 import { Check, Minus, Network, Pause, Play, Plus, Scan, Workflow } from "lucide-react";
 import { useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import {
   createTourEngine, stageSpec, systemSpec, type DepthModel, type SceneSpec, type SelectEvent, type StreetModel,
 } from "@/lib/tour/engine";
 import type { TourCtx } from "./context";
-import { mapOnPhone, mapStateFor } from "./scene";
+import { mapStateFor } from "./scene";
 
-export function TourCanvas({ ctx, depth, street, packets, onTogglePackets, onStep }: {
+export function TourCanvas({ ctx, depth, street, packets, hidden, onTogglePackets, onStep }: {
   ctx: TourCtx;
   depth: DepthModel | null;
   street: StreetModel | null;
   packets: boolean;
+  hidden: boolean;
   onTogglePackets: () => void;
   onStep: (index: number) => void;
 }) {
@@ -42,7 +44,6 @@ export function TourCanvas({ ctx, depth, street, packets, onTogglePackets, onSte
     : screen === "ask" ? question?.steps.map((s) => s.title) ?? []
     : model.stops.map((s) => s.label);
   const index = isMapPrompt && view.prompt?.kind === "map" ? view.prompt.returnStep - 1 : view.step;
-  const hidden = phone && !mapOnPhone(view);
   const showSteps = !phone && (historyScreen || isMapPrompt) && steps.length > 0;
   const loadingDepth = (screen === "street" || screen === "stands") && !depth && ctx.callsStatus === "loading";
   const streetPrompt = view.prompt?.kind === "street" ? view.prompt : null;
@@ -200,12 +201,14 @@ export function TourCanvas({ ctx, depth, street, packets, onTogglePackets, onSte
           <strong title={sceneTitle}>{sceneTitle}</strong>
           {node && <span className="tour-map-node" title={node.label}>{node.label}</span>}
         </span>
-        {showPlayback && (
-          <button type="button" className="tour-map-playback" onClick={onTogglePackets}>
-            {packets ? <Pause size={14} aria-hidden="true" /> : <Play size={14} aria-hidden="true" />}
-            <span>{packets ? "Pause flow" : "Play flow"}</span>
-          </button>
-        )}
+        <div className="tour-map-actions">
+          {showPlayback && (
+            <button type="button" className="tour-map-playback" onClick={onTogglePackets}>
+              {packets ? <Pause size={14} aria-hidden="true" /> : <Play size={14} aria-hidden="true" />}
+              <span>{packets ? "Pause flow" : "Play flow"}</span>
+            </button>
+          )}
+        </div>
       </header>
       <div className="tour-map-frame">
         <div className="tour-engine" ref={hostRef} />
@@ -220,7 +223,7 @@ export function TourCanvas({ ctx, depth, street, packets, onTogglePackets, onSte
             <div className="box" role="status">
               {layoutError ? (
                 <>The map couldn’t be laid out. <button className="btn" onClick={() => setRetry((i) => i + 1)}>Try again</button></>
-              ) : <><span className="spin" aria-hidden="true" />Loading the call traces…</>}
+              ) : <><TwinOrbit className="size-[12px]" aria-hidden="true" />Loading the call traces…</>}
             </div>
           </div>
         )}

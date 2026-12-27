@@ -1,46 +1,22 @@
 import { cn } from "@/lib/utils";
 
-function TwinOrbit({ className, ...props }: React.ComponentProps<"span">) {
+export function TwinOrbit({ className, ...props }: React.ComponentProps<"span">) {
   return (
-    <>
-      <style>{`
-        @keyframes loading-ui-twin-orbit-rotate {
-          100% {
-            transform: rotate(360deg) translate(155%);
-          }
-        }
-      `}</style>
-      <span
-        role="status"
-        className={cn(
-          "relative inline-block aspect-square rounded-full bg-current",
-          className,
-        )}
-        {...props}
-      >
-        <span
-          aria-hidden="true"
-          className="absolute inset-0 rounded-full bg-current"
-          style={{
-            transform: "rotate(0deg) translate(155%)",
-            animation:
-              "loading-ui-twin-orbit-rotate var(--duration, 1s) ease infinite",
-          }}
-        />
-        <span
-          aria-hidden="true"
-          className="absolute inset-0 rounded-full bg-current"
-          style={{
-            transform: "rotate(0deg) translate(155%)",
-            animation:
-              "loading-ui-twin-orbit-rotate var(--duration, 1s) ease infinite",
-            animationDelay: "calc(var(--duration, 1s) / 2)",
-          }}
-        />
-        <span className="sr-only">Loading</span>
-      </span>
-    </>
+    <span
+      role="status"
+      className={cn("twin-orbit size-[39px]", className)}
+      {...props}
+    >
+      <span className="sr-only">Loading</span>
+    </span>
   );
 }
 
-export { TwinOrbit };
+export function ContentLoader({ children }: { children: React.ReactNode }) {
+  return (
+    <div role="status" className="flex h-full w-full flex-col items-center justify-center gap-3 text-center text-lg font-medium text-foreground">
+      <TwinOrbit data-content-loader aria-hidden="true" />
+      {children}
+    </div>
+  );
+}

@@ -5,6 +5,7 @@
  * and its file-ripple fallback. Ported from docs/mockups/v2/street.js.
  */
 
+import { TwinOrbit } from "@/components/twin-orbit";
 import { AlertTriangle, ChevronLeft, ChevronRight, Eye, Flag, HelpCircle, Info, Layers, Network, Pause, Play, Search, Workflow } from "lucide-react";
 import type { ReactNode } from "react";
 import { callText, tagText } from "@/lib/tour/engine";
@@ -70,7 +71,7 @@ function NoCalls({ ctx }: { ctx: TourCtx }) {
   if (ctx.callsStatus === "loading" || ctx.callsStatus === "idle") {
     return (
       <div className="writing" role="status">
-        <span className="spin" aria-hidden="true" />
+        <TwinOrbit className="size-[12px]" aria-hidden="true" />
         <span>Loading the call traces…</span>
       </div>
     );

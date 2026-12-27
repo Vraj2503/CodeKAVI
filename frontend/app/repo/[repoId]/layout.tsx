@@ -14,8 +14,9 @@ import { RepoProvider, useRepo } from "@/components/RepoProvider";
 import { AppRail } from "@/components/shell/AppRail";
 import { TopBar } from "@/components/shell/TopBar";
 import { Inspector } from "@/components/shell/Inspector";
-import { useParams, usePathname, useRouter } from "next/navigation";
-import { useState } from "react";
+import { useParams, usePathname, useRouter, useSearchParams } from "next/navigation";
+import { useState, type MouseEvent } from "react";
+import { flushSync } from "react-dom";
 import { Menu } from "lucide-react";
 
 function RepoLayoutInner({ children }: { children: React.ReactNode }) {
@@ -33,8 +34,43 @@ function RepoLayoutInner({ children }: { children: React.ReactNode }) {
   const inspectorOpen = !sidebarCollapsed;
   const [navOpen, setNavOpen] = useState(false);
   const [compact, setCompact] = useState(false);
+  const [tourDark, setTourDark] = useState(false);
+  const [mindmapDark, setMindmapDark] = useState(false);
   const pathname = usePathname();
+  const isTour = pathname.endsWith("/tour");
+  const chart = useSearchParams().get("type");
+  const isMindmap = pathname.endsWith("/visualize") && chart === "mindmap";
+  const dark = isTour ? tourDark : mindmapDark;
+  const setDark = isTour ? setTourDark : setMindmapDark;
   const router = useRouter();
+
+  function toggleTheme(event: MouseEvent<HTMLButtonElement>) {
+    const toggle = () => setDark((current) => !current);
+    if (!document.startViewTransition || window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      toggle();
+      return;
+    }
+    const bounds = event.currentTarget.getBoundingClientRect();
+    const x = bounds.x + bounds.width / 2;
+    const y = bounds.y + bounds.height / 2;
+    const radius = Math.hypot(
+      Math.max(x, window.innerWidth - x),
+      Math.max(y, window.innerHeight - y),
+    );
+
+    const transition = document.startViewTransition({
+      update: () => flushSync(toggle),
+      types: ["workbench-theme"],
+    });
+    void transition.ready.then(() => {
+      document.documentElement.animate(
+        { clipPath: [`circle(0px at ${x}px ${y}px)`, `circle(${radius}px at ${x}px ${y}px)`] },
+        { duration: 750, easing: "cubic-bezier(.25, .8, .35, 1)", pseudoElement: "::view-transition-new(root)" },
+      );
+    }, () => {
+      // The theme still updates if the browser skips the transition.
+    });
+  }
 
   return (
     <div className="workbench flex h-dvh w-full overflow-hidden">
@@ -52,10 +88,16 @@ function RepoLayoutInner({ children }: { children: React.ReactNode }) {
           repoData={repoData}
           inspectorOpen={inspectorOpen}
           onToggleInspector={() => setSidebarCollapsed(inspectorOpen)}
+          themeSwitch={isTour || isMindmap ? { view: isTour ? "Tour" : "Mind Map", dark, toggle: toggleTheme } : undefined}
         /></div>
 
         <div className="relative flex min-h-0 flex-1">
-          <main key={pathname} className={`wb-tab-content flex min-w-0 flex-1 flex-col ${pathname.endsWith("/visualize") ? "wb-visual-main" : "wb-surface wb-view-main"}`}>
+          <main
+            key={pathname}
+            data-tour-theme={isTour ? (tourDark ? "dark" : "paper") : undefined}
+            data-mindmap-theme={isMindmap ? (mindmapDark ? "dark" : "light") : undefined}
+            className={`wb-tab-content flex min-w-0 flex-1 flex-col ${pathname.endsWith("/visualize") ? "wb-visual-main" : "wb-surface wb-view-main"}`}
+          >
             {children}
           </main>
 

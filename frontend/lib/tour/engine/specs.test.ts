@@ -79,7 +79,7 @@ describe("systemSpec", () => {
 
   it("keys and spaces the system map like the mockup", () => {
     expect(spec.key).toBe("system");
-    expect(spec.spacing).toEqual({ nodeNode: 4.4, layers: 5.6 });
+    expect(spec.spacing).toEqual({ nodeNode: 10, layers: 9 });
     expect(spec.stage).toBeUndefined();
   });
 
@@ -110,7 +110,7 @@ describe("stageSpec", () => {
     const spec = stageSpec("api", stages, system);
     expect(spec.key).toBe("stage:api");
     expect(spec.stage).toBe("api");
-    expect(spec.spacing).toEqual({ nodeNode: 4.8, layers: 6.4 });
+    expect(spec.spacing).toEqual({ nodeNode: 6, layers: 8 });
     expect(spec.nodes.map((n) => [n.id, n.label, n.type, n.cat, n.lang])).toEqual([
       ["backend/api/main.py", "main.py", "block", 1, "PY"],
       ["backend/api/routes.tsx", "routes.tsx", "block", 1, "TS"],

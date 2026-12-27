@@ -243,7 +243,7 @@ export function sizeEntities(P: MapScene): void {
       const r = clamp((w + 18) / (2 * UX * Math.SQRT2), 1.85, 2.9);
       e.r = r;
       e.s = 2 * r;
-      e.h = 52;
+      e.h = 32;
       e.lines = wrap(e.label, 12.5, maxW(r));
       continue;
     }
@@ -259,6 +259,7 @@ export function sizeEntities(P: MapScene): void {
     if (e.type === "service") e.h = e.lines.length > 1 ? 44 : 34;
     else e.h = Math.max(e.h || 40, e.lines.length > 1 ? 48 : 40);
     if (fileMode) e.h = Math.max(typeof e.node.h === "number" ? e.node.h : 0, e.lines.length > 1 ? 40 : 32);
+    e.h = Math.max(e.lines.length > 1 ? 38 : 26, e.h * 0.8);
   }
 }
 

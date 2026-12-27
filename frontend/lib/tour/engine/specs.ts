@@ -86,7 +86,7 @@ export function systemSpec(system: SystemData, stages: StagesData): SceneSpec {
     back: e.back ?? null,
     backType: e.backType,
   }));
-  return { key: "system", spacing: { nodeNode: 4.4, layers: 5.6 }, nodes, edges };
+  return { key: "system", spacing: { nodeNode: 10, layers: 9 }, nodes, edges };
 }
 
 /**
@@ -112,5 +112,5 @@ export function stageSpec(stageId: string, stages: StagesData, system: SystemDat
     label: importLabel(names),
     type: "import",
   }));
-  return { key: `stage:${stageId}`, spacing: { nodeNode: 4.8, layers: 6.4 }, stage: stageId, nodes, edges };
+  return { key: `stage:${stageId}`, spacing: { nodeNode: 6, layers: 8 }, stage: stageId, nodes, edges };
 }

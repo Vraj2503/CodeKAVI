@@ -6,6 +6,7 @@
  * grader (A3). Ported from docs/mockups/v2/recall.js and grader.js.
  */
 
+import { TwinOrbit } from "@/components/twin-orbit";
 import { AlertTriangle, Check, ChevronLeft, ChevronRight, HelpCircle, RefreshCw } from "lucide-react";
 import type { StreetModel } from "@/lib/tour/engine/types";
 import { fmt, ghUrl, plural, RichText } from "@/lib/tour/format";
@@ -540,7 +541,7 @@ export function Verdict({ ctx }: { ctx: TourCtx }) {
   if (a.busy) {
     return (
       <div className="g-wait" role="status">
-        <span className="spin" aria-hidden="true" />
+        <TwinOrbit className="size-[12px]" aria-hidden="true" />
         <span>Checking your answer against the cited code…</span>
       </div>
     );
