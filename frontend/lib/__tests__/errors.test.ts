@@ -13,10 +13,27 @@
  */
 
 import { describe, it, expect } from "vitest";
-import { ApiError, describeFailure, isAbort, isTimeout } from "../errors";
+import { ApiError, describeFailure, failureText, isAbort, isTimeout } from "../errors";
 
 const at = (status: number, detail = "boom") =>
   describeFailure(new ApiError(status, detail), "this graph");
+
+describe("failureText", () => {
+  const read = (body: string) => failureText(new Response(body, { status: 422 }), "Fallback");
+
+  it("reads every shape the backend sends", async () => {
+    expect(await read('{"detail":"Not found"}')).toBe("Not found");
+    expect(await read('{"detail":{"error":"quota_exceeded","message":"Daily limit reached"}}')).toBe("Daily limit reached");
+    expect(await read('{"detail":[{"msg":"Too long"},{"msg":"Bad id"}]}')).toBe("Too long, Bad id");
+    expect(await read('{"error":"Busy"}')).toBe("Busy");
+  });
+
+  it("falls back when there is nothing a person can read", async () => {
+    for (const body of ["", "<html>502</html>", "null", "{}", '{"detail":{"status":"x"}}', '{"detail":[]}']) {
+      expect(await read(body)).toBe("Fallback");
+    }
+  });
+});
 
 describe("describeFailure", () => {
   it("sends a signed-out visitor to sign in, not to re-analyze", () => {

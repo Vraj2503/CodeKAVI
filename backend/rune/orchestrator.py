@@ -566,8 +566,10 @@ class ExplanationOrchestrator:
         seen = set()
 
         for match in matches:
-            if match in seen or len(snippets) >= 5:
+            if len(snippets) >= 5:
                 break
+            if match in seen:
+                continue
             seen.add(match)
 
             # Check if the matched path exists in selected files

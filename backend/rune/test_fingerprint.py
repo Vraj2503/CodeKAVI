@@ -4,7 +4,8 @@
 silently blew up on `str.text`, leaving every JS/TS fingerprint empty.
 """
 
-from rune.fingerprint import FileFingerprint, _js_ts_structure_signature, change_map
+from rune.fingerprint import FileFingerprint, _js_ts_structure_signature, change_map, fingerprint_repo
+from rune.traverser import traverse_repo
 
 SOURCE = """
 import x from "./a";
@@ -50,3 +51,26 @@ def test_change_map_compares_two_analyses():
         "new.py": "ADDED",
         "gone.py": "DELETED",
     }
+
+
+def test_a_python_file_too_deep_for_the_parser_costs_only_itself(tmp_path):
+    (tmp_path / "deep.py").write_text("x" + ".a()" * 5000, encoding="utf-8")  # RecursionError in ast.parse
+    (tmp_path / "ok.py").write_text("def run():\n    pass\n", encoding="utf-8")
+
+    fingerprints = fingerprint_repo(str(tmp_path), traverse_repo(str(tmp_path)).files)
+
+    assert set(fingerprints) == {"deep.py", "ok.py"}
+    assert [f.name for f in fingerprints["ok.py"].functions] == ["run"]
+
+
+def test_an_unchanged_file_keeps_its_earlier_fingerprint(tmp_path):
+    source = "import os\n\n\ndef run():\n    return 1\n"
+    (tmp_path / "same.py").write_text(source, encoding="utf-8")
+    (tmp_path / "edited.py").write_text(source, encoding="utf-8")
+    earlier = fingerprint_repo(str(tmp_path), traverse_repo(str(tmp_path)).files)
+    (tmp_path / "edited.py").write_text(source.replace("1", "2"), encoding="utf-8")
+
+    now = fingerprint_repo(str(tmp_path), traverse_repo(str(tmp_path)).files, earlier=earlier)
+
+    assert now["same.py"] is earlier["same.py"]
+    assert change_map(earlier, now) == {"same.py": "NONE", "edited.py": "COSMETIC"}

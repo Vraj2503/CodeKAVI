@@ -1,6 +1,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { supabase } from "./supabase";
-import { ApiError } from "./errors";
+import { ApiError, failureText } from "./errors";
+import { normalizeRepoUrl } from "./repoUrl";
 
 const API_BASE = "/api";
 import {
@@ -62,8 +63,6 @@ export interface AnalyzeResponse {
   role_summary: RoleSummary;
   graph: GraphData;
   module_graph: ModuleGraphData;
-  cycles: CycleData;
-  mermaid: MermaidData;
   nn_models?: NNModel[];
 }
 
@@ -160,19 +159,6 @@ export interface ModuleGraphData {
   modules: any[];
   connections: any[];
   graph_json: { nodes: any[]; edges: any[] };
-  mermaid: string;
-}
-
-export interface CycleData {
-  has_cycles: boolean;
-  cycle_count: number;
-  cycles: string[][];
-  summary: string;
-}
-
-export interface MermaidData {
-  file_level: string;
-  module_level: string;
 }
 
 export interface ChatMessage {
@@ -513,45 +499,6 @@ export async function restoreRepo(repoId: string): Promise<RestoreResult> {
   return { status: "unreachable", detail: `${res.status} ${errText}`.trim() };
 }
 
-export async function analyzeRepo(githubUrl: string): Promise<AnalyzeResponse> {
-  const authHeaders = await getAuthHeaders();
-  const res = await fetch(`${API_BASE}/analyze`, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      ...authHeaders,
-    },
-    body: JSON.stringify({ github_url: githubUrl }),
-  });
-  if (!res.ok) {
-    const errText = await res.text().catch(() => "");
-    let errDetail: string | any = "Analysis failed";
-    try {
-      const errJson = JSON.parse(errText);
-      errDetail = errJson.detail || errJson.error || errDetail;
-      if (typeof errDetail === "object") {
-        if (
-          Array.isArray(errDetail) &&
-          errDetail.length > 0 &&
-          errDetail[0].msg
-        ) {
-          errDetail = errDetail.map((e: any) => e.msg).join(", ");
-        } else {
-          errDetail = JSON.stringify(errDetail);
-        }
-      }
-    } catch {
-      if (errText.trim()) errDetail = errText;
-    }
-    throw new Error(errDetail as string);
-  }
-  const data = await res.json();
-  if (!data.success) {
-    throw new Error(data.error || "Analysis failed");
-  }
-  return data;
-}
-
 // ── SSE Streaming Analysis ──
 
 export interface StreamCompleteData {
@@ -576,10 +523,7 @@ function isStreamCompleteData(data: unknown): data is StreamCompleteData {
   );
 }
 
-/**
- * Stream repo analysis with real-time progress updates via SSE.
- * Falls back to the regular analyzeRepo() if streaming fails.
- */
+/** Stream repo analysis with real-time progress updates via SSE. */
 export async function analyzeRepoStream(
   githubUrl: string,
   onProgress: (event: AnalysisProgressEvent) => void,
@@ -609,12 +553,11 @@ export async function analyzeRepoStream(
       "Content-Type": "application/json",
       ...authHeaders,
     },
-    body: JSON.stringify({ github_url: githubUrl }),
+    body: JSON.stringify({ github_url: normalizeRepoUrl(githubUrl) }),
   });
 
   if (!res.ok) {
-    const err = await res.json().catch(() => ({ detail: "Analysis failed" }));
-    throw new Error(err.detail || "Analysis failed");
+    throw new Error(await failureText(res, "Analysis failed"));
   }
 
   const reader = res.body?.getReader();
@@ -709,15 +652,7 @@ export async function chatWithRepo(
     body: JSON.stringify({ query }),
   });
   if (!res.ok) {
-    const errText = await res.text().catch(() => "");
-    let errDetail = "Chat request failed";
-    try {
-      const errJson = JSON.parse(errText);
-      errDetail = errJson.detail || errJson.error || errDetail;
-    } catch {
-      if (errText.trim()) errDetail = errText;
-    }
-    throw new Error(errDetail);
+    throw new Error(await failureText(res, "Chat request failed"));
   }
   return res.json();
 }
@@ -727,7 +662,6 @@ export async function chatWithRepo(
 export async function fetchVisualization(
   repoId: string,
   type: VizType,
-  useLlm: boolean = false,
   signal?: AbortSignal,
   files?: VizFileFilter,
 ): Promise<VizResponse> {
@@ -790,7 +724,6 @@ export async function fetchVisualization(
               enrichment: { mode: "llm" },
             }
           : {
-              use_llm: useLlm,
               include_tests: includeTests,
               include_docs: includeDocs,
             },
@@ -815,22 +748,12 @@ export async function fetchVisualization(
   return res.json();
 }
 
-export async function fetchRadarViz(repoId: string): Promise<VizResponse> {
-  const authHeaders = await getAuthHeaders();
-  const res = await fetch(`${API_BASE}/visualize/radar/${repoId}`, {
-    headers: authHeaders,
-  });
-  if (!res.ok) throw new Error(`Radar viz failed: ${res.status}`);
-  return res.json();
-}
-
 /**
  * Ask the knowledge graph to name the domain concepts behind its symbols.
  *
  * The GET already returns a cached overlay when one exists, so this is only
- * for the first, billed pass. Separate from `fetchVisualization` because that
- * one hardcodes `use_llm: false` — deliberately, so no chart spends tokens by
- * merely being looked at.
+ * for the first, billed pass. Separate from `fetchVisualization` so that
+ * looking at the graph never spends tokens.
  */
 export async function enrichKnowledgeGraph(
   repoId: string,
@@ -922,27 +845,4 @@ export async function fetchRepoGraph(
   }
 
   return { status: "ok", data: await res.json() };
-}
-
-export async function fetchArchitectureV2Graph(
-  repoId: string,
-  payload: Record<string, unknown>,
-  signal?: AbortSignal,
-): Promise<any> {
-  const authHeaders = await getAuthHeaders();
-  const res = await fetch(`${API_BASE}/visualize/architecture/${repoId}`, {
-    method: "POST",
-    headers: { ...authHeaders, "Content-Type": "application/json" },
-    body: JSON.stringify(payload),
-    signal,
-  });
-
-  if (res.status === 202) throw new ApiError(202, "re-analyzing");
-
-  if (!res.ok) {
-    const err = await res.json().catch(() => ({ detail: "" }));
-    throw new ApiError(res.status, err.detail || "Architecture V2 request failed");
-  }
-
-  return res.json();
 }

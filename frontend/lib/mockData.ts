@@ -58,13 +58,8 @@ export function mockVizResponse(type: string) {
       };
 
     case "mindmap": {
-      // Shape must match the backend's updated schema:
-      //   data.root  — tree root node
-      //   data.meta  — provenance flags
-      //
-      // Leaf nodes carry a `path` field (full relative path as returned by
-      // the upgraded _build_static_mindmap and the LLM builder). The mock
-      // exercises:
+      // Same shape as the backend: `data.root` is the tree, and leaf nodes
+      // carry the file's full relative `path`. The mock exercises:
       //   • Full paths on all leaves (tooltip regression)
       //   • Duplicate basenames across roles (join-key uniqueness regression)
       //   • Three-level nesting on one branch (expand/collapse depth)
@@ -136,10 +131,6 @@ export function mockVizResponse(type: string) {
               leaf("utils.ts",      "tests"), // duplicate basename, different role
             ]),
           ],
-        },
-        meta: {
-          is_llm_enriched: false,
-          cached: false,
         },
       };
     }
@@ -251,10 +242,7 @@ export function mockAnalyzeResponse(): any {
       modules: [],
       connections: [],
       graph_json: { nodes: [], edges: [] },
-      mermaid: "",
     },
-    cycles: { has_cycles: false, cycle_count: 0, cycles: [], summary: "" },
-    mermaid: { file_level: "", module_level: "" },
     nn_models: [
       {
         // Real `extract_models_from_source` output for an equivalent PyTorch

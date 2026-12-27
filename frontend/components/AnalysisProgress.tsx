@@ -170,7 +170,7 @@ export function AnalysisProgress({
 
   // Extract repo name from URL for display
   const repoName = repoUrl
-    .replace(/https?:\/\/(www\.)?github\.com\//, "")
+    .replace(/^https?:\/\/[^/]+\//, "")
     .replace(/\.git$/, "")
     .replace(/\/$/, "");
 

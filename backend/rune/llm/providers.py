@@ -4,7 +4,7 @@ providers.py — LLM provider abstraction layer.
 Provides a unified interface over different LLM providers.
 Currently supports:
   - Groq (default for generation) — via native Groq SDK
-  - Gemini — Google's Gemini 2.0 Flash model (used for embeddings)
+  - Gemini — Google's Gemini 2.0 Flash model (answers when Groq can't)
 
 Groq uses the official groq Python SDK.
 Gemini uses the google-genai SDK with the same import pattern as indexer.py.
@@ -16,8 +16,6 @@ import asyncio
 import logging
 import threading
 import time
-from collections.abc import AsyncIterator
-from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -109,10 +107,12 @@ class CircuitBreaker:
         """Return True if a call should be allowed right now."""
         with self._lock:
             self._maybe_close_to_half_open_locked()
-            if self._state == "closed":
+            if self._state == "half_open" and (time.time() - self._last_failure_time) > self.reset_timeout:
+                # Restarting the clock turns away the calls that arrive while this trial runs. A trial
+                # that never reports back (cancelled, rate-limited) only delays the next one.
+                self._last_failure_time = time.time()
                 return True
-            # ``open`` rejects calls; ``half_open`` admits one trial.
-            return self._state == "half_open"
+            return self._state == "closed"
 
     def record_success(self) -> None:
         """Mark a successful call — closes an open/half-open breaker."""
@@ -123,7 +123,7 @@ class CircuitBreaker:
             self._failures = 0
             self._state = "closed"
         if previous != "closed":
-            self._emit_transition(previous, "closed")
+            self._emit_transition("closed")
 
     def record_failure(self) -> None:
         """Mark a failed call — opens the breaker once threshold is reached."""
@@ -135,7 +135,7 @@ class CircuitBreaker:
                 # trial failed — back to open for another full timeout
                 self._state = "open"
                 logger.warning(f"Circuit breaker[{self.name}] re-opened after half-open trial failure")
-                self._emit_transition(previous, self._state)
+                self._emit_transition(self._state)
                 return
             if self._failures >= self.failure_threshold:
                 if previous != "open":
@@ -145,23 +145,16 @@ class CircuitBreaker:
                     )
                 self._state = "open"
                 if previous != "open":
-                    self._emit_transition(previous, self._state)
+                    self._emit_transition(self._state)
 
-    @staticmethod
-    def _emit_transition(_from: str, _to: str) -> None:
+    def _emit_transition(self, state: str) -> None:
         """T4.3 — emit a metric for the breaker state transition (best-effort)."""
         try:
             from rune.metrics import record_breaker_transition
 
-            record_breaker_transition(_from or "unknown", _to)
+            record_breaker_transition(self.name, state)
         except Exception as e:
             logger.debug(f"breaker metric emit failed: {e}")
-
-    def reset(self) -> None:
-        """Force-close the breaker. Useful for tests and admin endpoints."""
-        with self._lock:
-            self._failures = 0
-            self._state = "closed"
 
     # ── internals ──────────────────────────────────────────────────────
 
@@ -184,38 +177,13 @@ def get_breaker(provider_name: str) -> CircuitBreaker:
     return _breakers[provider_name]
 
 
-# ─────────────────────────────────────────────
-# Data classes
-# ─────────────────────────────────────────────
-
-
-@dataclass
-class LLMResponse:
-    """Standardized response from any LLM provider."""
-
-    content: str
-    model: str
-    provider: str
-    usage: dict = field(default_factory=dict)
-    finish_reason: str = ""
-    raw: dict = field(default_factory=dict)
-
-
-@dataclass
-class Message:
-    """A single message in a conversation."""
-
-    role: str  # "system", "user", "assistant"
-    content: str
-
-
 def _record_llm_usage(user_id: str | None, provider: str, tokens: int, latency_ms: int) -> None:
     """T4.1 — record usage against TokenTracker (best-effort, never raises).
 
     T4.3 — adjacent: emit tokens + cost metrics to the Prometheus counters.
-    Shared by both GroqProvider and GeminiProvider so every ``generate()``/
-    ``complete()`` call path attributes usage to the real caller instead of
-    silently recording ``user_id=None`` (M-22).
+    Shared by both GroqProvider and GeminiProvider so every ``generate()``
+    call path attributes usage to the real caller instead of silently
+    recording ``user_id=None`` (M-22).
     """
     if not tokens:
         return
@@ -268,11 +236,11 @@ class GroqProvider:
             raise ValueError("GROQ_API_KEY not found. Set the GROQ_API_KEY environment variable.")
 
         self._client = Groq(api_key=api_key)
-        # One try and no SDK retries, for callers with a fallback of their own (the tour's prose
+        # One try and no SDK retries, for callers with a fallback of their own (chat, the tour's prose
         # and grading go to Gemini at once instead of waiting out Groq's backoff).
         self._client_once = self._client.with_options(max_retries=0)
         # T4.2 — shared process-level breaker. ``record_success/record_failure``
-        # are called from complete()/generate()/generate_stream() below.
+        # are called from _generate_core() below.
         self._breaker = get_breaker("groq")
         logger.info(f"GroqProvider initialized with model={self.model_name}")
 
@@ -294,93 +262,6 @@ class GroqProvider:
         return ProviderError(
             "Circuit breaker open for groq — call rejected without network I/O",
             detail=f"state={snapshot['state']}, failures={snapshot['failures']}",
-        )
-
-    @staticmethod
-    def _record_usage(user_id: str | None, provider: str, tokens: int, latency_ms: int) -> None:
-        _record_llm_usage(user_id=user_id, provider=provider, tokens=tokens, latency_ms=latency_ms)
-
-    # ─────────────────────────────────────────
-    # Sync interface (backward-compatible with Explainer)
-    # Uses time.sleep in a background thread — OK, does not block event loop.
-    # ─────────────────────────────────────────
-
-    def complete(
-        self,
-        messages: list[Message],
-        model: str | None = None,
-        temperature: float = 0.3,
-        max_tokens: int = 4096,
-        json_mode: bool = False,
-        user_id: str | None = None,
-    ) -> LLMResponse:
-        """SYNCHRONOUS method. Retries on 429 with blocking sleep in thread."""
-        rejected = self._rejected_by_breaker()
-        if rejected is not None:
-            raise rejected
-
-        model_name = model or self.model_name
-        chat_messages = [{"role": m.role, "content": m.content} for m in messages]
-
-        kwargs: dict = {
-            "model": model_name,
-            "messages": chat_messages,
-            "temperature": temperature,
-            "max_tokens": max_tokens,
-        }
-        if json_mode:
-            kwargs["response_format"] = {"type": "json_object"}
-
-        for attempt in range(_MAX_RETRIES + 1):
-            try:
-                response = self._client.chat.completions.create(**kwargs)
-                break
-            except Exception as e:
-                err_str = str(e)
-                is_rate_limit = "429" in err_str or "rate limit" in err_str.lower()
-                if is_rate_limit and attempt < _MAX_RETRIES:
-                    delay = _RETRY_DELAYS[attempt]
-                    logger.warning(
-                        f"Groq 429 rate limit hit (attempt {attempt + 1}/{_MAX_RETRIES}). Retrying in {delay}s..."
-                    )
-                    import time as time_module
-
-                    time_module.sleep(delay)
-                    continue
-                logger.error(f"Groq API error: {e}")
-                # T4.2 — any non-retry error trips the breaker so subsequent
-                # requests don't pay the retry-tax.
-                self._breaker.record_failure()
-                if is_rate_limit:
-                    from rune.exceptions import RateLimitError
-
-                    raise RateLimitError(f"Groq rate limit exceeded: {e}", detail=err_str) from e
-                from rune.exceptions import ProviderError
-
-                raise ProviderError(f"Groq API call failed: {e}", detail=err_str) from e
-
-        choice = response.choices[0]
-        content = choice.message.content or ""
-
-        usage = {}
-        if response.usage:
-            usage = {
-                "prompt_tokens": response.usage.prompt_tokens or 0,
-                "completion_tokens": response.usage.completion_tokens or 0,
-                "total_tokens": response.usage.total_tokens or 0,
-            }
-
-        finish_reason = choice.finish_reason or ""
-
-        # T4.2 — successful path closes the breaker / clears failures.
-        self._breaker.record_success()
-
-        return LLMResponse(
-            content=content,
-            model=model_name,
-            provider=self.name,
-            usage=usage,
-            finish_reason=finish_reason,
         )
 
     # ─────────────────────────────────────────
@@ -536,71 +417,9 @@ class GroqProvider:
             _record_llm_usage(user_id=user_id, provider=self.name, tokens=tokens, latency_ms=latency_ms)
         return content, usage
 
-    async def generate_stream(
-        self,
-        system_prompt: str,
-        user_prompt: str,
-        temperature: float = 0.3,
-        max_tokens: int = 4096,
-    ) -> AsyncIterator[str]:
-        """
-        ASYNC streaming for chat streaming.
-        Each chunk is yielded as it arrives from the sync stream.
-        """
-        # T4.2 — refuse streaming outright when the breaker is open so callers
-        # can fall back to a deterministic response (chat/stream contract).
-        rejected = self._rejected_by_breaker()
-        if rejected is not None:
-            raise rejected
-
-        from typing import Any
-
-        messages: list[Any] = []
-        if system_prompt:
-            messages.append({"role": "system", "content": system_prompt})
-        messages.append({"role": "user", "content": user_prompt})
-
-        def _create_stream():
-            return self._client.chat.completions.create(
-                model=self.model_name,
-                messages=messages,
-                temperature=temperature,
-                max_tokens=max_tokens,
-                stream=True,
-            )
-
-        from rune.utils import current_io_executor
-
-        executor = current_io_executor.get(None)
-
-        loop = asyncio.get_running_loop()
-        try:
-            stream = await loop.run_in_executor(executor, _create_stream)
-        except Exception as e:
-            logger.error(f"Groq stream init failed: {e}")
-            self._breaker.record_failure()
-            from rune.exceptions import ProviderError
-
-            raise ProviderError(f"Groq stream init failed: {e}") from e
-
-        emitted_any = False
-        while True:
-            chunk = await loop.run_in_executor(executor, lambda: next(stream, None))
-            if chunk is None:
-                break
-            if chunk.choices and chunk.choices[0].delta.content:
-                emitted_any = True
-                yield chunk.choices[0].delta.content
-        if emitted_any:
-            self._breaker.record_success()
-
-    def available_models(self) -> list[str]:
-        """Return list of supported models."""
-        return ["openai/gpt-oss-120b"]
-
 
 # ─────────────────────────────────────────────
-# Gemini provider (kept for embeddings)
+# Gemini provider (the fallback)
 # ─────────────────────────────────────────────
 
 
@@ -609,7 +428,7 @@ class GeminiProvider:
     Gemini LLM provider — uses Google's Gemini models via the google-genai SDK.
 
     API key is read from GEMINI_API_KEY env var.
-    Kept in the codebase for embedding use in indexer.py / vectorstore.py.
+    The fallback for chat and the tour.
     """
 
     name = "gemini"
@@ -644,97 +463,6 @@ class GeminiProvider:
         return ProviderError(
             "Circuit breaker open for gemini — call rejected without network I/O",
             detail=f"state={snapshot['state']}, failures={snapshot['failures']}",
-        )
-
-    # ─────────────────────────────────────────
-    # Sync interface (backward-compatible with Explainer)
-    # ─────────────────────────────────────────
-
-    def complete(
-        self,
-        messages: list[Message],
-        model: str | None = None,
-        temperature: float = 0.3,
-        max_tokens: int = 4096,
-        json_mode: bool = False,
-    ) -> LLMResponse:
-        """
-        SYNCHRONOUS method.
-
-        Converts the Message list into Gemini's system_instruction + contents format.
-        """
-        rejected = self._rejected_by_breaker()
-        if rejected is not None:
-            raise rejected
-
-        model_name = model or self.model_name
-
-        system_parts = []
-        user_parts = []
-        for msg in messages:
-            if msg.role == "system":
-                system_parts.append(msg.content)
-            else:
-                user_parts.append(msg.content)
-
-        user_content = "\n\n".join(user_parts) if user_parts else ""
-        system_instruction = "\n\n".join(system_parts) if system_parts else None
-
-        config_kwargs: dict = {
-            "temperature": temperature,
-            "max_output_tokens": max_tokens,
-        }
-        if system_instruction:
-            config_kwargs["system_instruction"] = system_instruction
-        if json_mode:
-            config_kwargs["response_mime_type"] = "application/json"
-
-        config = google_types.GenerateContentConfig(**config_kwargs)
-
-        try:
-            response = self._client.models.generate_content(
-                model=model_name,
-                contents=user_content,
-                config=config,
-            )
-        except Exception as e:
-            logger.error(f"Gemini API error: {e}")
-            err_str = str(e)
-            is_rate_limit = any(x in err_str for x in ["429", "RESOURCE_EXHAUSTED", "rate limit"])
-            # T4.2 — failures feed the breaker.
-            self._breaker.record_failure()
-            if is_rate_limit:
-                from rune.exceptions import RateLimitError
-
-                raise RateLimitError(f"Gemini rate limit exceeded: {e}", detail=err_str) from e
-            from rune.exceptions import ProviderError
-
-            raise ProviderError(f"Gemini API call failed: {e}", detail=err_str) from e
-
-        content = response.text or ""
-
-        usage = {}
-        if hasattr(response, "usage_metadata") and response.usage_metadata:
-            um = response.usage_metadata
-            usage = {
-                "prompt_tokens": getattr(um, "prompt_token_count", 0),
-                "completion_tokens": getattr(um, "candidates_token_count", 0),
-                "total_tokens": getattr(um, "total_token_count", 0),
-            }
-
-        finish_reason = ""
-        if response.candidates:
-            fr = response.candidates[0].finish_reason
-            finish_reason = str(fr) if fr else ""
-
-        self._breaker.record_success()
-
-        return LLMResponse(
-            content=content,
-            model=model_name,
-            provider=self.name,
-            usage=usage,
-            finish_reason=finish_reason,
         )
 
     # ─────────────────────────────────────────
@@ -850,67 +578,6 @@ class GeminiProvider:
             _record_llm_usage(user_id=user_id, provider=self.name, tokens=tokens, latency_ms=latency_ms)
         return content, usage
 
-    async def generate_stream(
-        self,
-        system_prompt: str,
-        user_prompt: str,
-        temperature: float = 0.3,
-        max_tokens: int = 4096,
-    ) -> AsyncIterator[str]:
-        """
-        ASYNC streaming for future chat streaming.
-        """
-        # T4.2 — refuse streaming when the breaker is open so callers can
-        # degrade gracefully to a non-streaming fallback.
-        rejected = self._rejected_by_breaker()
-        if rejected is not None:
-            raise rejected
-
-        config_kwargs: dict = {
-            "temperature": temperature,
-            "max_output_tokens": max_tokens,
-        }
-        if system_prompt:
-            config_kwargs["system_instruction"] = system_prompt
-
-        config = google_types.GenerateContentConfig(**config_kwargs)
-
-        def _create_stream():
-            return self._client.models.generate_content_stream(
-                model=self.model_name,
-                contents=user_prompt,
-                config=config,
-            )
-
-        from rune.utils import current_io_executor
-
-        executor = current_io_executor.get(None)
-
-        loop = asyncio.get_running_loop()
-        try:
-            stream = await loop.run_in_executor(executor, _create_stream)
-        except Exception as e:
-            logger.error(f"Gemini stream init failed: {e}")
-            self._breaker.record_failure()
-            from rune.exceptions import ProviderError
-
-            raise ProviderError(f"Gemini stream init failed: {e}") from e
-
-        emitted_any = False
-        while True:
-            chunk = await loop.run_in_executor(executor, lambda: next(stream, None))
-            if chunk is None:
-                break
-            if chunk.text:
-                emitted_any = True
-                yield chunk.text
-        if emitted_any:
-            self._breaker.record_success()
-
-    def available_models(self) -> list[str]:
-        """Return list of supported models."""
-        return ["gemini-2.0-flash"]
-
 
 # ─────────────────────────────────────────────
 # Provider factory (cached singleton)
@@ -934,7 +601,7 @@ def get_provider(provider_name_or_task: str = "groq") -> GroqProvider | GeminiPr
     return _provider_cache["groq"]
 
 
-def validate_providers() -> None:
+async def validate_providers() -> None:
     """Verify configured models are reachable on startup."""
     import os
 
@@ -950,8 +617,7 @@ def validate_providers() -> None:
 
     logger.info("Verifying LLM providers connectivity...")
     try:
-        groq_provider = GroqProvider()
-        groq_provider.complete([Message(role="user", content="ping")], max_tokens=2)
+        await GroqProvider().generate_with_usage("", "ping", max_tokens=2, retry_rate_limit=False)
         logger.info("Groq connectivity verified.")
     except Exception as e:
         logger.warning(f"Groq connectivity check failed (server will still start): {e}")

@@ -10,8 +10,6 @@ from contextvars import ContextVar
 from functools import partial
 from typing import Any
 
-from fastapi import HTTPException
-
 logger = logging.getLogger(__name__)
 
 # ContextVar to hold the request-scoped or lifespan-scoped ThreadPoolExecutor.
@@ -86,22 +84,3 @@ class BoundedContentCache:
     def clear(self) -> None:
         self.cache.clear()
         self.current_bytes = 0
-
-
-def get_explainer(model: str | None = None):
-    """
-    Create an Explainer instance with the current provider.
-    Raises HTTPException if GROQ_API_KEY is not set.
-    """
-    from rune.llm import Explainer, get_provider
-    from rune.settings import settings
-
-    api_key = settings.groq_api_key
-    if not api_key:
-        raise HTTPException(
-            status_code=400,
-            detail="GROQ_API_KEY environment variable not set. Set it to your Groq API key to enable LLM explanations.",
-        )
-
-    provider = get_provider()
-    return Explainer(provider, model=model)

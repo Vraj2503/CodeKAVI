@@ -12,8 +12,10 @@ import threading
 from fastapi import HTTPException
 
 from rune.cache import AnalysisCache
+from rune.cloner import cleanup_repo
 from rune.config import CLONE_BASE_DIR
 from rune.fact_store import facts_repo_id, shape_file_facts
+from rune.fingerprint import delete_fingerprints
 from rune.settings import settings
 from rune.utils import BoundedContentCache
 
@@ -84,6 +86,16 @@ def assert_repo_owner(result: dict, user_id: str) -> None:
         raise HTTPException(status_code=404, detail="Repo not found.")  # 404 > 403: no existence oracle
 
 
+def _store_unavailable() -> HTTPException:
+    return HTTPException(
+        status_code=503,
+        detail={
+            "error": "analysis_store_unavailable",
+            "message": "Couldn't load this analysis right now. Please try again in a moment.",
+        },
+    )
+
+
 def ensure_repo_loaded(repo_id: str, cache: AnalysisCache, user_id: str) -> tuple[dict | None, str | None]:
     """
     Ensure repo analysis is available for a repo_id.
@@ -114,13 +126,7 @@ def ensure_repo_loaded(repo_id: str, cache: AnalysisCache, user_id: str) -> tupl
     # T42: a miss the store couldn't confirm isn't a miss. Re-analyzing would save a
     # reduced record over the real one the moment the store answers again.
     if found.unread:
-        raise HTTPException(
-            status_code=503,
-            detail={
-                "error": "analysis_store_unavailable",
-                "message": "Couldn't load this analysis right now. Please try again in a moment.",
-            },
-        )
+        raise _store_unavailable()
 
     # An outdated record still says who owns this analysis.
     earlier = found.outdated
@@ -253,8 +259,6 @@ def ensure_repo_loaded(repo_id: str, cache: AnalysisCache, user_id: str) -> tupl
     # return value through each of them.
     raise HTTPException(status_code=202, detail={"status": "re-analyzing"})
 
-    # (Synchronous block replaced by the async thread above)
-
 
 def save_analysis(repo_id: str, clone_path: str, result: dict, cache: AnalysisCache) -> None:
     """
@@ -263,3 +267,38 @@ def save_analysis(repo_id: str, clone_path: str, result: dict, cache: AnalysisCa
     """
     cache.set(repo_id, result)
     cache.set_session_path(repo_id, clone_path)
+
+
+def delete_analysis(repo_id: str, user_id: str, cache: AnalysisCache) -> bool:
+    """
+    Delete an analysis this user owns, with everything kept for it. False when there is none.
+
+    Stricter than reading: a record from before owners were stored stays, since nothing
+    shows it is this user's. What a copy of the analysis still reads stays too (T5).
+    """
+    found = cache.lookup(repo_id)
+    if found.unread:
+        raise _store_unavailable()
+    record = found.record or found.outdated
+    if not record or record.get("owner_user_id") != user_id:
+        return False
+
+    clone_path = cache.get_session_path(repo_id) or find_clone_path_by_repo_id(repo_id)
+    cache.delete(repo_id)
+    cache.delete_session(repo_id)
+    delete_fingerprints(repo_id)
+    if clone_path:
+        try:
+            cleanup_repo(clone_path)
+        except OSError as e:
+            logger.warning(f"Could not remove the clone at {clone_path}; the hourly clean-up will: {e}")
+
+    vectors = record.get("vector_repo_id") or repo_id
+    if settings.zilliz_uri and not cache.in_use(vectors, "vector_repo_id", record):
+        from rune.vectorstore import zilliz_client
+
+        try:
+            zilliz_client.clear_repo(vectors)
+        except Exception as e:
+            logger.warning(f"Could not remove the vectors of {vectors}; the next start-up will: {e}")
+    return True

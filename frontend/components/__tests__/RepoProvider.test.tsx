@@ -14,11 +14,11 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { render, screen, waitFor, cleanup, act } from "@testing-library/react";
 import { RepoProvider, useRepo } from "../RepoProvider";
-import { analyzeRepo, restoreRepo, type AnalyzeResponse } from "@/lib/api";
+import { analyzeRepoStream, restoreRepo, type AnalyzeResponse } from "@/lib/api";
 import { getSessionByRepoId, persistAnalyzedRepo, type Session } from "@/lib/sessions";
 import { useAuth } from "@/lib/auth-context";
 
-vi.mock("@/lib/api", () => ({ restoreRepo: vi.fn(), analyzeRepo: vi.fn() }));
+vi.mock("@/lib/api", () => ({ restoreRepo: vi.fn(), analyzeRepoStream: vi.fn() }));
 vi.mock("@/lib/sessions", () => ({
   getSessionByRepoId: vi.fn(),
   persistAnalyzedRepo: vi.fn(),
@@ -48,7 +48,7 @@ function Probe() {
   const { repoData, unavailable, needsReanalysis, sessionId, handleAnalyze, error } = useRepo();
   if (repoData) {
     return (
-      <div data-testid="state" data-session={sessionId} data-repo={repoData.repo_id} data-error={error}>
+      <div data-testid="state" data-session={sessionId} data-repo={repoData.repo_id} data-url={repoData.github_url} data-error={error}>
         <button aria-label="Analyze" onClick={() => handleAnalyze("other")} />
         data:{repoData.repo_name}
         {needsReanalysis ? ":degraded" : ""}
@@ -100,7 +100,7 @@ describe("cold load", () => {
   it("keeps the restored session when a repository switch fails", async () => {
     mockRestore.mockResolvedValue({ status: "ok", data: analysis() });
     mockSessionLookup.mockResolvedValue({ id: "saved" } as Session);
-    vi.mocked(analyzeRepo).mockResolvedValue(analysis("other"));
+    vi.mocked(analyzeRepoStream).mockResolvedValue(analysis("other"));
     vi.mocked(persistAnalyzedRepo).mockRejectedValueOnce(new Error("Save failed"));
     renderProvider();
     await settled();
@@ -110,6 +110,14 @@ describe("cold load", () => {
     expect(probe.dataset.error).toBe("Save failed");
     expect(probe.dataset.repo).toBe("abc123");
     expect(probe.dataset.session).toBe("saved");
+  });
+
+  it("finds the repo address in the saved session when an old analysis has none", async () => {
+    mockRestore.mockResolvedValue({ status: "ok", data: { ...analysis(), github_url: "" } });
+    mockSessionLookup.mockResolvedValue({ id: "saved", github_url: "https://gitlab.com/acme/kavi" } as Session);
+    renderProvider();
+    await settled();
+    expect(screen.getByTestId("state").dataset.url).toBe("https://gitlab.com/acme/kavi");
   });
 
   it("restores straight from the backend cache", async () => {

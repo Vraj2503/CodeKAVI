@@ -40,6 +40,8 @@ Create a `.env` file at the root directory of the repository. Compose reads it f
 # Backend Keys
 GROQ_API_KEY=your_groq_api_key
 GEMINI_API_KEY=your_gemini_api_key
+CLOUDFLARE_ACCOUNT_ID=your_cloudflare_account_id
+CLOUDFLARE_API_TOKEN=your_cloudflare_api_token
 ZILLIZ_URI=your_zilliz_cluster_uri
 ZILLIZ_API_KEY=your_zilliz_api_key
 REDIS_URL=redis://redis:6379/0
@@ -52,7 +54,10 @@ NEXT_PUBLIC_SUPABASE_URL=your_supabase_project_url
 NEXT_PUBLIC_SUPABASE_ANON_KEY=your_supabase_anon_public_key
 ```
 
-### 2. Boot the services
+### 2. Create the database tables
+In the Supabase SQL editor, run the files in `backend/supabase_migrations/` in number order.
+
+### 3. Boot the services
 Build and run the containers in detached mode:
 ```bash
 docker compose up --build -d
@@ -73,12 +78,9 @@ Protected endpoints require a JWT token in the `Authorization` header:
 
 ### Endpoints
 *   `GET    /api/health` — Public health check.
-*   `POST   /api/analyze` — Run static analysis on a GitHub repository.
-*   `POST   /api/analyze/stream` — SSE version of static analysis, showing progress in real-time.
-*   `GET    /api/graph/{repo_id}` — Get the dependency graph of an analyzed repository (formats: `json`, `dot`, `mermaid`).
-*   `POST   /api/explain/{repo_id}` — Generate high-level walkthroughs.
+*   `GET    /metrics` — Prometheus metrics, for `Authorization: Bearer <METRICS_TOKEN>` only.
+*   `POST   /api/analyze/stream` — Run static analysis on a repository, showing progress in real-time (SSE).
 *   `POST   /api/explain/{repo_id}/stream` — Stream architecture walkthrough sections in parallel.
-*   `POST   /api/explain/file/{repo_id}` — Generate detailed explanations for a single file.
 
 ---
 

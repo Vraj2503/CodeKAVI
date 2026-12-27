@@ -1,22 +1,23 @@
 """Route wiring for index status and deduplicated analyses.
 
-Drives the real /analyze, /analyze/stream, /restore and /chat handlers against
+Drives the real /analyze/stream, /restore and /chat handlers against
 an in-memory AnalysisCache. Only the clone, the pipeline stages, Zilliz and the
 LLM quota tracker are stubbed, so what's under test is how the routes save,
 point at, and report on vectors.
 """
 
 import json
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from rune import fingerprint, limiter, vectorstore
+from rune import limiter, vectorstore
 from rune.auth import verify_supabase_token
 from rune.cache import PIPELINE_VERSION, AnalysisCache
-from rune.fingerprint import ChangeClassification
+from rune.exceptions import CloneError
 from rune.index_status import make_status
 from rune.indexer import INDEX_VERSION, index_recipe
 from rune.pipeline_models import DepGraph, RepoData
@@ -71,7 +72,6 @@ def cache():
 @pytest.fixture
 def app(cache):
     limiter._local_buckets.clear()
-    chat_routes._validated_repos.clear()
     application = FastAPI()
     application.include_router(analyze_routes.router, prefix="/api")
     application.include_router(chat_routes.router, prefix="/api")
@@ -95,6 +95,7 @@ def clone(monkeypatch, tmp_path):
         "commit_sha": "abc123",
         "repo_signature": SIGNATURE,
     }
+    Path(info["clone_path"]).mkdir()
     monkeypatch.setattr(analyze_routes, "clone_repo", lambda url: dict(info))
     return info
 
@@ -106,9 +107,7 @@ def pipeline(monkeypatch):
         total_files=0, total_size=0, total_size_formatted="0 B", languages={}, tree=[], files=[], skipped_files=[]
     )
     monkeypatch.setattr(analyze_routes, "traverse_repo", lambda path: repo_data)
-    monkeypatch.setattr(
-        fingerprint, "compare_and_classify_repo", lambda *args, **kwargs: ({}, set(), ChangeClassification.FULL_UPDATE)
-    )
+    monkeypatch.setattr(analyze_routes, "fingerprint_repo", lambda *args, **kwargs: {})
 
     result = analyze_routes.PipelineResult(
         dep_data=DepGraph(
@@ -121,14 +120,10 @@ def pipeline(monkeypatch):
             central_files=[],
             stats={},
         ),
-        dep_data_dict={},
         file_profiles=[],
-        file_profiles_dicts=[],
         role_summary={},
         graph_json={"nodes": [], "edges": []},
         module_graph={},
-        cycles_data={"has_cycles": False, "cycles": []},
-        mermaid={"file_level": "", "module_level": ""},
         selected_files=[],
         nn_models=[],
         symbol_graph={"nodes": [], "edges": []},
@@ -169,32 +164,15 @@ def _configure_indexing(monkeypatch, enabled: bool) -> None:
 # ── Index status on fresh analyses ──
 
 
-@pytest.mark.parametrize("enabled", [True, False])
-def test_analyze_stamps_index_status_and_only_schedules_indexing_when_configured(
-    app, cache, clone, pipeline, monkeypatch, enabled
-):
-    _configure_indexing(monkeypatch, enabled)
-
-    response = client_for(app, "user-b").post("/api/analyze", json={"github_url": URL})
-
-    assert response.status_code == 200, response.text
-    expected = "pending" if enabled else "not_configured"
-    assert response.json()["index_status"]["status"] == expected
-    assert cache.get(NEW)["index_status"]["status"] == expected
-    assert cache.get(NEW)["pipeline_version"] == PIPELINE_VERSION
-    assert pipeline == ([(NEW, clone["clone_path"], cache)] if enabled else [])
-
-
-@pytest.mark.parametrize("route", ["/api/analyze", "/api/analyze/stream"])
 @pytest.mark.parametrize("earlier", [False, True])
 def test_only_an_analysis_with_earlier_fingerprints_records_a_change_map(
-    app, cache, clone, pipeline, monkeypatch, route, earlier
+    app, cache, clone, pipeline, monkeypatch, earlier
 ):
     _configure_indexing(monkeypatch, False)
     previous = {"a.py": SimpleNamespace(change_type="NONE")} if earlier else {}
-    monkeypatch.setattr(fingerprint, "load_fingerprints", lambda repo_id: previous)
+    monkeypatch.setattr(analyze_routes, "_earlier_fingerprints", lambda *args: previous)
 
-    response = client_for(app, "user-b").post(route, json={"github_url": URL})
+    response = client_for(app, "user-b").post("/api/analyze/stream", json={"github_url": URL})
 
     assert response.status_code == 200, response.text
     # None: the Tour says there's no earlier analysis instead of listing every file as changed.
@@ -242,7 +220,7 @@ def test_the_change_baseline_is_the_users_latest_earlier_analysis_with_fingerpri
         asked.append(rid)
         return stored.get(rid, {})
 
-    monkeypatch.setattr(fingerprint, "load_fingerprints", load)
+    monkeypatch.setattr(analyze_routes, "load_fingerprints", load)
 
     found = analyze_routes._earlier_fingerprints(cache, "user-b", "octo", "demo", NEW)
 
@@ -262,11 +240,11 @@ def test_the_stream_reports_index_status_in_its_final_event(app, cache, clone, p
     response = client_for(app, "user-b").post("/api/analyze/stream", json={"github_url": URL})
 
     assert response.status_code == 200, response.text
-    events = [json.loads(line[len("data: ") :]) for line in response.text.splitlines() if line.startswith("data: ")]
-    final = next(event for event in events if event["stage"] == "complete")
+    events = _events(response)
     expected = "pending" if enabled else "not_configured"
-    assert final["data"]["result"]["index_status"]["status"] == expected
+    assert events[-1]["data"]["result"]["index_status"]["status"] == expected
     assert cache.get(NEW)["index_status"]["status"] == expected
+    assert cache.get(NEW)["pipeline_version"] == PIPELINE_VERSION
     assert ("indexing" in {event["stage"] for event in events}) is enabled
     assert pipeline == ([(NEW, clone["clone_path"], cache)] if enabled else [])
 
@@ -290,10 +268,10 @@ def test_a_deduplicated_analysis_is_saved_for_the_new_user_and_shares_the_origin
     cache.set(ORIGIN, _analysis("user-a", _origin_repo_id=ORIGIN, index_status=make_status("complete")))
     cache.register_signature(SIGNATURE, ORIGIN)
 
-    response = client_for(app, "user-b").post("/api/analyze", json={"github_url": URL})
+    response = client_for(app, "user-b").post("/api/analyze/stream", json={"github_url": URL})
 
     assert response.status_code == 200, response.text
-    body = response.json()
+    body = _events(response)[-1]["data"]["result"]
     assert (body["repo_id"], body["deduplicated"]) == (NEW, True)
 
     # Loads directly: no cache miss, so no silent re-analysis from disk (202).
@@ -316,10 +294,10 @@ def test_deduplicating_a_shared_analysis_points_at_the_vectors_underneath(app, c
     cache.set(ORIGIN, _analysis("user-c", _origin_repo_id=ROOT, vector_repo_id=ROOT))
     cache.register_signature(SIGNATURE, ORIGIN)
 
-    response = client_for(app, "user-b").post("/api/analyze", json={"github_url": URL})
+    response = client_for(app, "user-b").post("/api/analyze/stream", json={"github_url": URL})
 
     assert response.status_code == 200, response.text
-    assert response.json()["index_status"]["status"] == "complete"
+    assert _events(response)[-1]["data"]["result"]["index_status"]["status"] == "complete"
     saved = cache.get(NEW)
     assert (saved["vector_repo_id"], saved["_origin_repo_id"]) == (ROOT, ROOT)
     assert cache.resolve_signature(SIGNATURE)[0] == ROOT
@@ -371,18 +349,6 @@ def test_the_stream_analyzes_afresh_unless_the_earlier_index_is_as_good_as_a_new
     assert "traversing" in stages and "indexing" in stages
     assert pipeline == [(NEW, clone["clone_path"], cache)]
     assert cache.get(NEW)["repo_signature"] == SIGNATURE  # a fresh analysis records its commit too
-
-
-def test_analyze_follows_the_same_rule(app, cache, clone, pipeline, cloudflare_index, monkeypatch):
-    _configure_indexing(monkeypatch, True)
-    cache.set(ORIGIN, _analysis("user-a", _origin_repo_id=ORIGIN, index_status=make_status("partial")))
-    cache.register_signature(SIGNATURE, ORIGIN)
-
-    response = client_for(app, "user-b").post("/api/analyze", json={"github_url": URL})
-
-    assert response.status_code == 200, response.text
-    assert "deduplicated" not in response.json()
-    assert pipeline == [(NEW, clone["clone_path"], cache)]
 
 
 @pytest.mark.parametrize(
@@ -464,25 +430,6 @@ def test_the_stream_reruns_an_older_pipeline_but_keeps_its_index(
     assert "index_status" not in saved  # read live from the vector owner
     assert saved["vector_index_status"]["status"] == "complete"
     assert cache.resolve_signature(SIGNATURE)[0] == NEW  # later analyses get the new facts
-
-
-def test_analyze_reruns_an_older_pipeline_and_keeps_its_index_too(
-    app, cache, clone, pipeline, cloudflare_index, monkeypatch
-):
-    _configure_indexing(monkeypatch, True)
-    cache.set(ORIGIN, _older_analysis("user-a", {}, _origin_repo_id=ORIGIN, index_status=make_status("complete")))
-    cache.register_signature(SIGNATURE, ORIGIN)
-
-    response = client_for(app, "user-b").post("/api/analyze", json={"github_url": URL})
-
-    assert response.status_code == 200, response.text
-    body = response.json()
-    assert "deduplicated" not in body
-    assert body["index_status"]["status"] == "complete"
-    assert pipeline == []
-    saved = cache.get(NEW)
-    assert (saved["vector_repo_id"], saved["pipeline_version"]) == (ORIGIN, PIPELINE_VERSION)
-    assert "index_status" not in saved
 
 
 def test_keeping_a_shared_analysis_index_points_at_the_vectors_underneath(
@@ -639,14 +586,12 @@ def test_chat_labels_each_chunk_with_the_role_this_analysis_gives_its_file(app, 
     class Provider:
         name = "groq"
 
-        def complete(self, messages, **kwargs):
-            prompts.append(messages[0].content)
-            return SimpleNamespace(content="ok", usage={"total_tokens": 1})
+        async def generate_with_usage(self, system_prompt, user_prompt, **kwargs):
+            prompts.append(system_prompt)
+            return "ok", {"total_tokens": 1}
 
     monkeypatch.setattr(zilliz, "search", search)
     monkeypatch.setattr(chat_routes, "get_provider", lambda name: Provider())
-    tracker = SimpleNamespace(check_quota=lambda u: True, get_remaining=lambda u: 1000, record=lambda *a, **k: None)
-    monkeypatch.setattr(chat_routes, "get_token_tracker", lambda: tracker)
 
     response = client_for(app, "user-b").post(f"/api/chat/{NEW}", json={"query": "what does api do?"})
 
@@ -654,6 +599,89 @@ def test_chat_labels_each_chunk_with_the_role_this_analysis_gives_its_file(app, 
     assert "File: lib/api.ts\nRole: Shared Utility" in prompts[0]
     assert "Standalone / Leaf" not in prompts[0]
     assert "File: pyproject.toml\nRole: Configuration" in prompts[0]
+
+
+@pytest.mark.parametrize("groq_works", [True, False])
+def test_chat_asks_gemini_once_groq_has_failed_once_for_whatever_reason(app, cache, zilliz, monkeypatch, groq_works):
+    # Only "too many requests" moved on to Gemini, after 130 seconds of retries; anything else
+    # failed the question and, five in a row, chat for everyone.
+    cache.set(NEW, _analysis("user-b", index_status=make_status("complete")))
+    hit = {"text": "x = 1", "file_path": "a.py", "role": "Leaf", "score": 0.9}
+    asked: list[tuple[str, bool]] = []
+
+    async def search(*args, **kwargs):
+        return [hit]
+
+    class Provider:
+        def __init__(self, name):
+            self.name = name
+
+        async def generate_with_usage(self, *_prompts, retry_rate_limit, **_options):
+            asked.append((self.name, retry_rate_limit))
+            if self.name == "groq" and not groq_works:
+                raise RuntimeError("the question is too long for this model")
+            return f"from {self.name}", {"total_tokens": 1}
+
+    monkeypatch.setattr(zilliz, "search", search)
+    monkeypatch.setattr(chat_routes, "get_provider", Provider)
+
+    response = client_for(app, "user-b").post(f"/api/chat/{NEW}", json={"query": "what is x?"})
+
+    assert response.status_code == 200, response.text
+    used = "groq" if groq_works else "gemini"
+    assert (response.json()["answer"], response.json()["provider_used"]) == (f"from {used}", used)
+    assert asked == [("groq", False)] + ([] if groq_works else [("gemini", False)])
+
+
+def test_a_question_longer_than_a_page_of_text_is_refused(app, cache, zilliz):
+    response = client_for(app, "user-b").post(f"/api/chat/{NEW}", json={"query": "x" * 4001})
+
+    assert response.status_code == 422
+
+
+# ── The repository's address, and what the user is told when an analysis fails ──
+
+
+@pytest.mark.parametrize("reused", [False, True])
+def test_the_repository_address_is_kept_with_the_analysis(
+    app, cache, clone, pipeline, cloudflare_index, monkeypatch, reused
+):
+    _configure_indexing(monkeypatch, True)
+    if reused:  # another user's analysis of the commit, from before addresses were kept
+        cache.set(ORIGIN, _analysis("user-a", _origin_repo_id=ORIGIN, index_status=make_status("complete")))
+        cache.register_signature(SIGNATURE, ORIGIN)
+    client = client_for(app, "user-b")
+
+    result = _events(client.post("/api/analyze/stream", json={"github_url": URL}))[-1]["data"]["result"]
+
+    assert (result.get("deduplicated", False), result["github_url"]) == (reused, URL)
+    assert client.get(f"/api/restore/{NEW}").json()["github_url"] == URL
+
+
+def _failing(error: Exception):
+    def fail(*_args, **_kwargs):
+        raise error
+
+    return fail
+
+
+def test_a_refused_repository_is_explained_without_gits_own_words(app, clone, monkeypatch):
+    refusal = CloneError("Repository not found, or it is private.", detail="fatal: could not read /srv/clones/demo")
+    monkeypatch.setattr(analyze_routes, "clone_repo", _failing(refusal))
+
+    last = _events(client_for(app, "user-b").post("/api/analyze/stream", json={"github_url": URL}))[-1]
+
+    assert (last["stage"], last["message"]) == ("error", "Repository not found, or it is private.")
+
+
+def test_an_unexpected_error_ends_the_stream_with_a_message_and_removes_the_clone(app, clone, pipeline, monkeypatch):
+    # Between stages nothing caught it: the stream just stopped, and the clone stayed on disk.
+    monkeypatch.setattr(analyze_routes, "fingerprint_repo", _failing(RecursionError("/srv/clones/demo/app.py")))
+
+    last = _events(client_for(app, "user-b").post("/api/analyze/stream", json={"github_url": URL}))[-1]
+
+    assert (last["stage"], last["message"]) == ("error", "Analysis failed: Internal server error.")
+    assert not Path(clone["clone_path"]).exists()
 
 
 # ── File summaries (T34) ──
@@ -678,7 +706,7 @@ def test_a_reused_commit_makes_no_summary_calls(
     cache.set(ORIGIN, _analysis("user-a", _origin_repo_id=ORIGIN, index_status=make_status("complete")))
     cache.register_signature(SIGNATURE, ORIGIN)
 
-    response = client_for(app, "user-b").post("/api/analyze", json={"github_url": URL})
+    response = client_for(app, "user-b").post("/api/analyze/stream", json={"github_url": URL})
 
     assert response.status_code == 200, response.text
     assert summary_jobs == []  # its origin's sentences are read through _origin_repo_id
@@ -691,7 +719,7 @@ def test_an_older_pipeline_rerun_writes_new_summaries_and_keeps_its_index(
     cache.set(ORIGIN, _older_analysis("user-a", {}, _origin_repo_id=ORIGIN, index_status=make_status("complete")))
     cache.register_signature(SIGNATURE, ORIGIN)
 
-    response = client_for(app, "user-b").post("/api/analyze", json={"github_url": URL})
+    response = client_for(app, "user-b").post("/api/analyze/stream", json={"github_url": URL})
 
     assert response.status_code == 200, response.text
     assert (summary_jobs, pipeline) == ([NEW], [])
@@ -736,10 +764,10 @@ def test_a_reused_commit_without_sentences_gets_them_once_for_its_origin(
     cache.register_signature(SIGNATURE, ORIGIN)
     cache.facts.put(ORIGIN, {"app/core.py": {"purpose": "Core.", "purpose_source": "doc", "symbols": []}})
 
-    response = client_for(app, "user-b").post("/api/analyze", json={"github_url": URL})
+    response = client_for(app, "user-b").post("/api/analyze/stream", json={"github_url": URL})
 
     assert response.status_code == 200, response.text
-    assert response.json()["deduplicated"] is True  # reused whole
+    assert _events(response)[-1]["data"]["result"]["deduplicated"] is True  # reused whole
     assert summary_jobs == [ORIGIN]  # into the origin's facts, where the next reuse finds them
 
 

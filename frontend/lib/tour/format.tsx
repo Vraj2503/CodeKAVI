@@ -3,8 +3,8 @@
  * backticks around identifiers; it is rendered as text nodes (never HTML).
  */
 
-import { Fragment, type ReactNode } from "react";
-import type { Cite, TourModel } from "./types";
+import { Fragment } from "react";
+import type { TourModel } from "./types";
 
 export const base = (p: string) => p.split("/").pop() || p;
 
@@ -26,8 +26,6 @@ export function ghUrl(
   const path = file.split("/").map(encodeURIComponent).join("/");
   return `${repo.github}/blob/${ref}/${path}${anchor}`;
 }
-
-export const citeLabel = (c: Cite) => `${base(c.file)}:${c.line}`;
 
 /** `text with \`code\`` → text and <code> nodes. */
 export function RichText({ text }: { text: string | null | undefined }) {
@@ -142,8 +140,4 @@ export function minIndent(lines: string[]): number {
 export function dedent(lines: string[]): string[] {
   const n = minIndent(lines);
   return lines.map((l) => l.slice(Math.min(n, /^ */.exec(l)?.[0].length ?? 0)));
-}
-
-export function textOf(node: ReactNode): string {
-  return typeof node === "string" ? node : "";
 }

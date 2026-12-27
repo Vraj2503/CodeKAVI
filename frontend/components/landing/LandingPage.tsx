@@ -273,8 +273,8 @@ export default function LandingPage() {
               and you can wipe an analyzed repository with one click.
             </p>
             <p>
-              <a className="btn btn--p" href="#report">
-                See a report
+              <a className="btn btn--p" href="#top">
+                Analyze a repository
               </a>
             </p>
           </div>
@@ -286,9 +286,7 @@ export default function LandingPage() {
               &copy; 2026 CodeKAVI · Powered by Rune Architecture Engine
             </span>
             <nav aria-label="Footer">
-              <Link href="/privacy">Privacy</Link>
-              <Link href="/terms">Terms</Link>
-              <a href="https://github.com/your-org/codekavi">GitHub</a>
+              <a href="https://github.com/Vraj2503/CodeKAVI">GitHub</a>
             </nav>
           </div>
         </div>

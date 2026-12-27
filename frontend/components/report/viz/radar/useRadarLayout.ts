@@ -17,13 +17,6 @@ export function riskColor(cc: number): string {
   return RISK_COLORS.low;
 }
 
-export function riskLabel(cc: number): string {
-  if (cc >= 50) return "Critical";
-  if (cc >= 30) return "High";
-  if (cc >= 15) return "Medium";
-  return "Clean";
-}
-
 export function nodeColor(mod: RadarModule, mode: ColorMode, tiers: RadarTier[]): string {
   if (mode === "tier") return tiers[mod.tier]?.color ?? "#94a3b8";
   return riskColor(mod.cc);

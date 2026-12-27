@@ -320,3 +320,17 @@ def test_empty_analysis_still_builds():
     model = build_model({"file_profiles": [], "dep_data": {}}, "x", {})
     assert model["stops"] == [{"id": "recap", "chapter": "recap", "kind": "Recap", "label": "Recap", "reveals": []}]
     assert model["deck"] == [] and model["changes"] is None
+
+
+@pytest.mark.parametrize(
+    ("github_url", "links_to"),
+    [
+        (None, "https://github.com/octo/shop"),  # analyzed before addresses were kept
+        ("https://github.com/octo/shop", "https://github.com/octo/shop"),
+        ("https://gitlab.com/octo/shop", None),  # github.com/octo/shop is a stranger's repository
+    ],
+)
+def test_only_a_github_repository_links_to_github(github_url, links_to):
+    record = _record(owner="octo", repo_name="shop", repo_signature="octo/shop@abc", github_url=github_url)
+
+    assert build_model(record, "repo1", _facts())["repo"]["github"] == links_to

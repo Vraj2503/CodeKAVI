@@ -110,7 +110,6 @@ export function useVisualization(repoId: string) {
         const data = await fetchVisualization(
           repoId,
           type,
-          false,
           controller.signal,
           files,
         );

@@ -2,18 +2,17 @@
 routes/chat.py — RAG-powered chat endpoint.
 
 Endpoints:
-    POST /chat/{repo_id} — Ask a question about a previously analyzed repo.
+    POST   /chat/{repo_id}       — Ask a question about a previously analyzed repo.
+    DELETE /session/{session_id} — Delete a chat and the analysis it belongs to.
 """
 
 import logging
 
-from cachetools import TTLCache
 from fastapi import APIRouter, Depends, HTTPException, Request
 
 from rune.auth import verify_supabase_token
 from rune.cache import AnalysisCache
 from rune.embedding import EmbeddingProviderUnavailable
-from rune.exceptions import RateLimitError
 from rune.index_status import (
     chat_embedding_unavailable_message,
     chat_unavailable_message,
@@ -24,22 +23,15 @@ from rune.index_status import (
 from rune.limiter import per_minute
 from rune.llm import get_provider
 from rune.llm.prompts import UNTRUSTED_CODE_DISCLAIMER
-from rune.llm.providers import Message
 from rune.quota import get_token_tracker
 from rune.routes._errors import internal_error
 from rune.routes.dependencies import get_cache
 from rune.schemas import ChatRequest
-from rune.session import assert_repo_owner
+from rune.session import delete_analysis, ensure_repo_loaded
 from rune.utils import run_sync as _run_sync
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
-
-# Sprint-4 / C4 — skip redundant ensure_repo_loaded calls.
-# Set of repo_ids validated within the last _VALIDATION_TTL seconds.
-_VALIDATION_TTL = 300  # seconds (5 minutes)
-_validated_repos: TTLCache = TTLCache(maxsize=2048, ttl=_VALIDATION_TTL)
-
 
 # Keywords that signal a technical/architecture question
 _TECHNICAL_KEYWORDS = [
@@ -134,25 +126,7 @@ async def chat_repo(
                 detail="Vector store not configured. Set ZILLIZ_URI and ZILLIZ_API_KEY environment variables.",
             )
 
-        # Verify repo exists in our cache (ensures we can serve other endpoints too)
-        # Sprint-4 / C4: skip the full L1→L2→L3 cache walk when the repo
-        # was already validated recently and L1 still holds its data.
-        _skip_full_load = False
-        if repo_id in _validated_repos:
-            l1_result = cache._memory.get(repo_id)
-            if l1_result is not None:
-                assert_repo_owner(l1_result, user_id)
-                result = l1_result
-                _skip_full_load = True
-                logger.debug("C4: skipped ensure_repo_loaded for %s (L1 hit, recently validated)", repo_id)
-
-        if not _skip_full_load:
-            from rune.session import ensure_repo_loaded
-
-            result, _ = await _run_sync(ensure_repo_loaded, repo_id, cache, user_id)
-            if result:
-                _validated_repos[repo_id] = True
-
+        result, _ = await _run_sync(ensure_repo_loaded, repo_id, cache, user_id)
         if not result:
             raise HTTPException(
                 status_code=404, detail="Repo not found. Run /api/analyze first, or the repo may have expired."
@@ -266,45 +240,31 @@ async def chat_repo(
             f"--- RETRIEVED CONTEXT ---\n{combined_context}\n--------------------------"
         )
 
-        # 4. Call LLM
-        # Support multi-model: if user explicitly requests gemini, use it
-        if body.model and "gemini" in body.model.lower():
-            provider = get_provider("gemini")
-        else:
-            provider = get_provider("groq")
-
-        messages = [Message(role="system", content=system_prompt), Message(role="user", content=body.query)]
-
-        try:
-            response = await _run_sync(
-                provider.complete,
-                messages=messages,
-                temperature=0.4,
-                max_tokens=2048,
-            )
-        except RateLimitError as e:
-            if provider.name == "groq":
-                logger.warning(f"Groq rate limit hit during chat, falling back to Gemini: {e}")
-                provider = get_provider("gemini")
-                response = await _run_sync(
-                    provider.complete,
-                    messages=messages,
+        # 4. Call the LLM. Groq gets one try; Gemini answers when it can't, whatever the reason:
+        # waiting out Groq's retries would outlast the page's 30 s proxy limit.
+        wants_gemini = body.model and "gemini" in body.model.lower()
+        providers = ["gemini"] if wants_gemini else ["groq", "gemini"]
+        for provider_name in providers:
+            try:
+                answer, _usage = await get_provider(provider_name).generate_with_usage(
+                    system_prompt,
+                    body.query,
                     temperature=0.4,
                     max_tokens=2048,
+                    user_id=user_id,  # H-03: counts against the daily quota
+                    retry_rate_limit=False,
                 )
-            else:
-                raise
-
-        # H-03 — record actual token usage against the per-user daily quota.
-        # Without this, check_quota() gates nothing since usage never accrues.
-        tokens_used = response.usage.get("total_tokens", 0) if response.usage else 0
-        tracker.record(user_id, provider=provider.name, tokens=tokens_used)
+                break
+            except Exception as e:
+                if provider_name == providers[-1]:
+                    raise
+                logger.warning(f"Chat: {provider_name} couldn't answer, trying the next provider: {e}")
 
         return {
             "success": True,
             "repo_id": repo_id,
-            "answer": response.content,
-            "provider_used": provider.name,
+            "answer": answer,
+            "provider_used": provider_name,
             "sources": [{"file_path": r["file_path"], "score": r["score"]} for r in results],
         }
 
@@ -314,28 +274,40 @@ async def chat_repo(
         raise internal_error(e, context="Chat RAG error") from e
 
 
+def _delete_session(session_id: str, user_id: str, cache: AnalysisCache) -> bool:
+    """Delete the user's session, its messages and its analysis. False when the session isn't theirs."""
+    supabase = cache.supabase_client()
+    if supabase is None:
+        raise RuntimeError("Supabase isn't reachable")
+    mine = supabase.table("sessions").select("repo_id").eq("id", session_id).eq("user_id", user_id).execute()
+    if not mine.data:
+        return False
+
+    # The analysis goes first: if that fails, the session is still listed and can be deleted again.
+    repo_id = mine.data[0]["repo_id"]
+    others = supabase.table("sessions").select("id").eq("user_id", user_id).eq("repo_id", repo_id).neq("id", session_id)
+    if not others.limit(1).execute().data:
+        delete_analysis(repo_id, user_id, cache)
+
+    # Messages FK has no ON DELETE CASCADE, so delete children before the parent.
+    supabase.table("messages").delete().eq("session_id", session_id).execute()
+    supabase.table("sessions").delete().eq("id", session_id).eq("user_id", user_id).execute()
+    return True
+
+
 @router.delete("/session/{session_id}")
-async def delete_session(session_id: str, user_id: str = Depends(verify_supabase_token)):
+async def delete_session(
+    session_id: str,
+    cache: AnalysisCache = Depends(get_cache),
+    user_id: str = Depends(verify_supabase_token),
+):
     """
-    Delete a chat session and all its messages.
+    Delete a chat session with its messages and the saved analysis.
     Uses the backend service key to bypass frontend RLS if a DELETE policy is missing.
     """
     try:
-        from supabase import ClientOptions, create_client
-
-        from rune.settings import settings
-
-        options = ClientOptions(postgrest_client_timeout=10)
-        supabase = create_client(settings.supabase_url, settings.supabase_service_key, options=options)
-
-        owned = supabase.table("sessions").select("id").eq("id", session_id).eq("user_id", user_id).execute()
-        if not owned.data:
+        if not await _run_sync(_delete_session, session_id, user_id, cache):
             raise HTTPException(status_code=404, detail="Session not found or not owned by user.")
-
-        # Messages FK has no ON DELETE CASCADE, so delete children before the parent.
-        supabase.table("messages").delete().eq("session_id", session_id).execute()
-        supabase.table("sessions").delete().eq("id", session_id).eq("user_id", user_id).execute()
-
         return {"success": True, "message": "Session deleted"}
     except HTTPException:
         raise

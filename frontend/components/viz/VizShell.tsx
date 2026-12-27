@@ -23,7 +23,6 @@
 
 import { useId, type ReactNode } from "react";
 import { cn } from "@/lib/utils";
-import { AlertCircle } from "lucide-react";
 import { useMediaQuery, NARROW_QUERY } from "@/hooks/useMediaQuery";
 import type { VizCanvas } from "./useVizCanvas";
 import type { VizZoom } from "./useVizZoom";
@@ -203,34 +202,6 @@ export function VizTooltip({
       style={{ left: Math.max(8, left), top: Math.max(8, top), width }}
     >
       {children}
-    </div>
-  );
-}
-
-/* ── Empty / error ────────────────────────────────────────── */
-
-export interface VizMessageProps {
-  title: string;
-  body?: string;
-  /** Empty states are features. Give the user somewhere to go. */
-  action?: ReactNode;
-  tone?: "neutral" | "error";
-}
-
-export function VizMessage({ title, body, action, tone = "neutral" }: VizMessageProps) {
-  return (
-    <div className="flex h-full w-full flex-col items-center justify-center p-10 text-center">
-      <div
-        className={cn(
-          "mb-5 flex h-16 w-16 items-center justify-center rounded-full",
-          tone === "error" ? "bg-destructive/10 text-destructive" : "bg-muted text-muted-foreground",
-        )}
-      >
-        <AlertCircle size={32} aria-hidden="true" />
-      </div>
-      <h3 className="mb-2 text-lg font-bold text-foreground">{title}</h3>
-      {body && <p className="max-w-md text-sm leading-relaxed text-muted-foreground">{body}</p>}
-      {action && <div className="mt-6">{action}</div>}
     </div>
   );
 }

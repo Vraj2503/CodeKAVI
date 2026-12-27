@@ -1,5 +1,9 @@
-"""Clone cleanup (T43): clones go entirely, git's read-only files included, and the count is honest."""
+"""Clone cleanup (T43): clones go entirely, git's read-only files included, and the count is honest.
 
+And what the user is told when a repository can't be cloned.
+"""
+
+import io
 import logging
 import os
 import stat
@@ -8,6 +12,8 @@ import time
 import pytest
 
 from rune import cloner
+from rune.exceptions import CloneError
+from rune.settings import settings
 
 
 def _clone_folder(base, name: str, *, age_hours: float) -> str:
@@ -91,3 +97,50 @@ def test_cleanup_repo_removes_read_only_git_files(clone_base):
 def test_remove_tree_still_raises_what_it_cannot_fix(tmp_path):
     with pytest.raises(FileNotFoundError):
         cloner.remove_tree(str(tmp_path / "missing"))
+
+
+class _FailedGit:
+    """`git clone` after it gave up, with what it wrote."""
+
+    returncode = 128
+
+    def __init__(self, stderr: str) -> None:
+        self.stderr = io.BytesIO(stderr.encode())
+
+    def poll(self) -> int:
+        return self.returncode
+
+
+@pytest.mark.parametrize(
+    ("git_wrote", "told"),
+    [
+        ("fatal: repository 'https://github.com/o/r.git/' not found", "Repository not found, or it is private."),
+        ("fatal: could not read Username for 'https://github.com'", "Repository not found, or it is private."),
+        ("fatal: Could not resolve host: github.com", "The repository could not be downloaded. Please try again."),
+    ],
+    ids=["missing", "private", "network"],
+)
+def test_a_failed_clone_tells_the_user_why_and_keeps_gits_words_for_the_log(clone_base, monkeypatch, git_wrote, told):
+    monkeypatch.setattr(cloner.subprocess, "Popen", lambda *args, **kwargs: _FailedGit(git_wrote))
+
+    with pytest.raises(CloneError) as failed:
+        cloner.clone_repo("https://github.com/o/r")
+
+    assert failed.value.message == told
+    assert failed.value.detail == git_wrote
+
+
+def test_a_repo_over_the_file_limit_is_refused_with_the_limit_and_removed(clone_base, monkeypatch):
+    monkeypatch.setattr(settings, "repo_file_limit", 2)
+
+    def clone(_url, path, _env):
+        os.makedirs(path)
+        for i in range(3):
+            open(os.path.join(path, f"{i}.py"), "w").close()
+
+    monkeypatch.setattr(cloner, "_clone_with_size_guard", clone)
+
+    with pytest.raises(CloneError, match="more than 2 files"):
+        cloner.clone_repo("https://github.com/o/r")
+
+    assert os.listdir(clone_base) == []

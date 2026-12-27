@@ -8,7 +8,7 @@ from pydantic import BaseModel, Field
 
 
 class AnalyzeRequest(BaseModel):
-    """Request body for /api/analyze endpoint. Contains the GitHub URL to analyze."""
+    """Request body for /api/analyze/stream. Contains the GitHub URL to analyze."""
 
     github_url: str
     # Re-analyze and re-index even if this exact commit was analyzed before (T5).
@@ -16,11 +16,8 @@ class AnalyzeRequest(BaseModel):
 
 
 class ExplainRequest(BaseModel):
-    """Request body for /api/explain/{repo_id} endpoint. Contains parameters for LLM explanations."""
+    """Request body for /api/explain/{repo_id}/stream."""
 
-    top_n: int = 10
-    min_importance: float = 10.0
-    model: str | None = None
     depth: str = "detailed"
     prompt: str | None = None
     use_tour: bool = True
@@ -28,17 +25,10 @@ class ExplainRequest(BaseModel):
     refresh: bool = False
 
 
-class ExplainFileRequest(BaseModel):
-    """Request body for /api/explain/file/{repo_id} endpoint. Contains the file path and optional model."""
-
-    file_path: str
-    model: str | None = None
-
-
 class ChatRequest(BaseModel):
     """Request body for /api/chat/{repo_id} endpoint."""
 
-    query: str
+    query: str = Field(max_length=4000)
     model: str | None = None
 
 
@@ -54,26 +44,6 @@ class ChatRequest(BaseModel):
 #
 # The frontend reads `visualization_data.type` discriminants from
 # `_viz_type()` in orchestrator.py (lines 690-698).
-
-
-class VizNode(BaseModel):
-    """A single node inside a V viz payload."""
-
-    id: str
-    label: str = ""
-    type: str = "unknown"
-    # additional fields pass through unchecked (the frontend tolerates extras)
-    model_config = {"extra": "allow"}
-
-
-class VizEdge(BaseModel):
-    """A single edge inside a V viz payload."""
-
-    source: str
-    target: str
-    label: str = ""
-    type: str = "import"
-    model_config = {"extra": "allow"}
 
 
 class SectionResponse(BaseModel):

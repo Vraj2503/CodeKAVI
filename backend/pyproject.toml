@@ -79,7 +79,6 @@ markers = [
 source = ["rune"]
 omit = [
     "rune/llm/prompts.py",  # prompt templates, not logic
-    "rune/routes/export.py", # placeholder stubs
 ]
 
 [tool.coverage.report]

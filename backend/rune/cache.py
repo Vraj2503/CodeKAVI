@@ -11,13 +11,14 @@ so subsequent reads are faster.
 
 import json
 import logging
+import os
 import threading
 from dataclasses import dataclass
 from typing import Any
 
 from cachetools import LRUCache, TTLCache
 
-from rune.fact_store import FactStore
+from rune.fact_store import FactStore, facts_repo_id
 from rune.settings import settings
 from rune.tour.store import TourStore
 
@@ -25,6 +26,9 @@ logger = logging.getLogger(__name__)
 
 # Redis TTL for cached analysis results (seconds)
 REDIS_TTL_SECONDS = 24 * 60 * 60  # 24 hours
+
+# What the in-memory tier may hold, by JSON length. A record takes about 3x that as Python objects.
+_MEMORY_JSON_BYTES = 100 * 1024 * 1024
 
 # Redis key prefix
 _REDIS_PREFIX = "codekavi:result:"  # keyspace of live cache entries
@@ -61,7 +65,9 @@ ANALYSIS_VERSION = "3"
 #   7: Tour call traces built from the analysis's parsed symbols and imports
 #   8: `from pkg import module` links pkg/module.py; a Python receiver call never binds to the
 #      caller file's own function; routes carry their router's prefix; profiles carry real line counts
-PIPELINE_VERSION = 8
+#   9: a Java or Kotlin file no longer empties the import graph; JS/TS edges really carry the names
+#      they import (the fingerprint step dropped them); records carry github_url
+PIPELINE_VERSION = 9
 
 # Writes to one repo's record are serialized by a lock picked from this pool
 # (striped by repo_id, so the pool stays fixed-size however many repos pass
@@ -123,8 +129,11 @@ class AnalysisCache:
     """
 
     def __init__(self):
-        # L1: in-memory, capped so it can't outgrow the process
-        self._memory: TTLCache = TTLCache(maxsize=256, ttl=REDIS_TTL_SECONDS)
+        # L1: in-memory, capped by size so it can't outgrow the process: repo_id → (record, its JSON length)
+        self._memory: TTLCache = TTLCache(
+            maxsize=_MEMORY_JSON_BYTES, ttl=REDIS_TTL_SECONDS, getsizeof=lambda entry: entry[1]
+        )
+        self._memory_lock = threading.Lock()
         self._sessions: LRUCache = LRUCache(maxsize=1024)  # repo_id → clone_path
 
         # T4.4 — cross-user deduplication index (signature → repo_id).
@@ -244,19 +253,20 @@ class AnalysisCache:
         outdated = None
 
         # L1: in-memory
-        result = self._memory.get(repo_id)
-        if result:
-            if _is_current(result):
-                return CacheLookup(record=result)
-            outdated = result
+        with self._memory_lock:
+            entry = self._memory.get(repo_id)
+        if entry:
+            if _is_current(entry[0]):
+                return CacheLookup(record=entry[0])
+            outdated = entry[0]
 
         # L2: Redis
-        result = self._redis_get(repo_id)
-        if result:
-            if _is_current(result):
-                self._memory[repo_id] = result  # populate L1
-                return CacheLookup(record=result)
-            outdated = outdated or result
+        entry = self._redis_get(repo_id)
+        if entry:
+            if _is_current(entry[0]):
+                self._remember(repo_id, *entry)  # populate L1
+                return CacheLookup(record=entry[0])
+            outdated = outdated or entry[0]
 
         # L3: Supabase
         try:
@@ -265,8 +275,9 @@ class AnalysisCache:
             return CacheLookup(outdated=outdated, unread=True)
         if result:
             if _is_current(result):
-                self._memory[repo_id] = result  # populate L1
-                self._redis_set(repo_id, result)  # populate L2
+                json_str = json.dumps(result)
+                self._remember(repo_id, result, len(json_str))  # populate L1
+                self._redis_set_raw(repo_id, json_str)  # populate L2
                 return CacheLookup(record=result)
             outdated = outdated or result
 
@@ -302,13 +313,50 @@ class AnalysisCache:
             return True
 
     def delete(self, repo_id: str) -> None:
-        """Evict from all 3 tiers."""
+        """Remove an analysis from all 3 tiers. Raises when Supabase refuses, so nobody is told it's gone.
+
+        Its facts and tour data go with the last analysis that reads them: a copy (T5) reads its origin's.
+        """
+        found = self.lookup(repo_id)
+        record = found.record or found.outdated or {}
         with self._write_lock(repo_id):
-            self._memory.pop(repo_id, None)
+            with self._memory_lock:
+                self._memory.pop(repo_id, None)
             self._redis_delete(repo_id)
             self._supabase_delete(repo_id)
-        self.facts.delete(repo_id)
-        self.tour.delete(repo_id)
+        for analysis_id in {repo_id, facts_repo_id(record, repo_id)}:
+            if not self.in_use(analysis_id, "_origin_repo_id", record):
+                self.facts.delete(analysis_id)
+                self.tour.delete(analysis_id)
+
+    def in_use(self, analysis_id: str, field: str, record: dict) -> bool:
+        """Whether a saved analysis still reads ``analysis_id``'s data: that analysis itself, or a copy whose ``field`` names it.
+
+        ``record``: any analysis of the same repository. Its owner and name keep Postgres from
+        unpacking every record. When the store can't say, the answer is yes.
+        """
+        if any(analysis_id in (repo_id, held.get(field)) for repo_id, held in self.memory_records()):
+            return True
+        sb = self._get_supabase()
+        if sb is None:
+            return self._supabase_failed
+        try:
+            for column in ("repo_id", f"result_json->>{field}"):
+                response = (
+                    sb.table("analysis_cache")
+                    .select("repo_id")
+                    .eq("owner", record.get("owner", ""))
+                    .eq("repo_name", record.get("repo_name", ""))
+                    .eq(column, analysis_id)
+                    .limit(1)
+                    .execute()
+                )
+                if response.data:
+                    return True
+        except Exception as e:
+            logger.warning(f"Could not tell whether {analysis_id} is still in use, so it stays: {e}")
+            return True
+        return False
 
     def _write_lock(self, repo_id: str) -> threading.Lock:
         return self._write_locks[hash(repo_id) % _WRITE_LOCK_STRIPES]
@@ -318,19 +366,24 @@ class AnalysisCache:
         serializable = _make_serializable(result)
         serializable["_analysis_version"] = ANALYSIS_VERSION
 
-        # L1
-        self._memory[repo_id] = serializable
-
-        # L2 & L3 (serialize ONCE)
-        json_str = json.dumps(serializable)
+        json_str = json.dumps(serializable)  # serialize ONCE
+        self._remember(repo_id, serializable, len(json_str))
         self._redis_set_raw(repo_id, json_str)
         self._supabase_set_raw(repo_id, json_str, result.get("repo_name", ""), result.get("owner", ""))
+
+    def _remember(self, repo_id: str, record: dict, json_length: int) -> None:
+        with self._memory_lock:
+            try:
+                self._memory[repo_id] = (record, json_length)
+            except ValueError:  # larger than the whole memory budget: Redis and Supabase hold it
+                self._memory.pop(repo_id, None)
 
     # ── Session path tracking (replaces active_sessions dict) ──
 
     def get_session_path(self, repo_id: str) -> str | None:
-        """Get the clone path for a repo_id."""
-        return self._sessions.get(repo_id)
+        """The clone's folder, or None when there is none: the hourly clean-up deletes old clones."""
+        path = self._sessions.get(repo_id)
+        return path if path and os.path.isdir(path) else None
 
     def set_session_path(self, repo_id: str, clone_path: str) -> None:
         """Store the clone path for a repo_id."""
@@ -342,16 +395,6 @@ class AnalysisCache:
 
     # ── L2: Redis operations ──
 
-    def _redis_set(self, repo_id: str, result: dict) -> None:
-        r = self._get_redis()
-        if not r:
-            return
-        try:
-            key = f"{_REDIS_PREFIX}{repo_id}"
-            r.set(key, json.dumps(result), ex=REDIS_TTL_SECONDS)
-        except Exception as e:
-            logger.warning(f"Redis SET failed for {repo_id}: {e}")
-
     def _redis_set_raw(self, repo_id: str, json_str: str) -> None:
         r = self._get_redis()
         if not r:
@@ -362,7 +405,8 @@ class AnalysisCache:
         except Exception as e:
             logger.warning(f"Redis SET RAW failed for {repo_id}: {e}")
 
-    def _redis_get(self, repo_id: str) -> dict | None:
+    def _redis_get(self, repo_id: str) -> tuple[dict, int] | None:
+        """The record and its JSON length."""
         r = self._get_redis()
         if not r:
             return None
@@ -370,7 +414,7 @@ class AnalysisCache:
             key = f"{_REDIS_PREFIX}{repo_id}"
             data = r.get(key)
             if data:
-                return json.loads(data)
+                return json.loads(data), len(data)
         except Exception as e:
             logger.warning(f"Redis GET failed for {repo_id}: {e}")
         return None
@@ -386,25 +430,6 @@ class AnalysisCache:
             logger.warning(f"Redis DELETE failed for {repo_id}: {e}")
 
     # ── L3: Supabase operations ──
-
-    def _supabase_set(self, repo_id: str, result: dict) -> None:
-        sb = self._get_supabase()
-        if not sb:
-            return
-        try:
-            repo_name = result.get("repo_name", "")
-            owner = result.get("owner", "")
-            sb.table("analysis_cache").upsert(
-                {
-                    "repo_id": repo_id,
-                    "repo_name": repo_name,
-                    "owner": owner,
-                    "result_json": result,
-                    "updated_at": "now()",
-                }
-            ).execute()
-        except Exception as e:
-            logger.warning(f"Supabase SET failed for {repo_id}: {e}")
 
     def _supabase_set_raw(self, repo_id: str, json_str: str, repo_name: str, owner: str) -> None:
         sb = self._get_supabase()
@@ -467,12 +492,8 @@ class AnalysisCache:
 
     def _supabase_delete(self, repo_id: str) -> None:
         sb = self._get_supabase()
-        if not sb:
-            return
-        try:
+        if sb:
             sb.table("analysis_cache").delete().eq("repo_id", repo_id).execute()
-        except Exception as e:
-            logger.warning(f"Supabase DELETE failed for {repo_id}: {e}")
 
     # ─────────────────────────────────────────────────────────────────
     # T4.4 — signature-based deduplication (cross-user cache sharing)
@@ -533,12 +554,8 @@ class AnalysisCache:
 
     def memory_records(self) -> list[tuple[str, dict]]:
         """A snapshot of the L1 records, including any whose L3 save failed."""
-        for _ in range(3):
-            try:
-                return list(self._memory.items())
-            except RuntimeError:  # resized by another thread mid-iteration
-                continue
-        return list(self._memory.items())
+        with self._memory_lock:
+            return [(repo_id, record) for repo_id, (record, _length) in self._memory.items()]
 
     def redis_record_ids(self) -> frozenset[str] | None:
         """repo_ids with a record in Redis: empty without Redis, None if it's configured but unreachable.
@@ -583,13 +600,6 @@ class AnalysisCache:
         except Exception as e:
             logger.warning(f"Redis signature GET failed: {e}")
             return None
-
-    def _fork_of_repo_id(self, repo_id: str) -> str | None:
-        """Reverse-lookup which signature indexes a given repo_id (nullable)."""
-        for sig, rid in self._signatures.items():
-            if rid == repo_id:
-                return sig
-        return None
 
 
 # AnalysisCache class is instantiated on startup and stored on app.state

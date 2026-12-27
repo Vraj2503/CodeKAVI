@@ -67,7 +67,7 @@ export function useKnowledgeGraph(repoId: string) {
           );
         }, SLOW_MS);
 
-        fetchVisualization(repoId, "knowledge", false, controller.signal)
+        fetchVisualization(repoId, "knowledge", controller.signal)
           .then((res) => {
             setState({
               status: "success",

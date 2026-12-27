@@ -463,10 +463,7 @@ function renderVisualization(type: VizType, data: any, repoId: string) {
       return (
         <ArchitectureGraph data={data} />
       );
-    case "mindmap": {
-      // Pass the root node and expose a provenance badge when the backend
-      // fell back to the static layout (e.g. quota exceeded, LLM error).
-      const fallbackReason = data.meta?.fallback_reason as string | undefined;
+    case "mindmap":
       return (
         <div className="relative w-full h-full">
           <RadialMindmap className="wb-mindmap relative h-full w-full overflow-hidden rounded-lg" palette="workbench" root={data.root || data} />
@@ -485,7 +482,6 @@ function renderVisualization(type: VizType, data: any, repoId: string) {
           )}
         </div>
       );
-    }
     case "neural_network":
       return <NeuralNetworkViz workbench data={data} />;
     case "concentric_radar":

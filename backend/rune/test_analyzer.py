@@ -1,7 +1,9 @@
 import json
 import os
 
+from rune import analyzer
 from rune.analyzer import (
+    SUPPORTED_LANGUAGES,
     PathAliases,
     _AliasRule,
     _resolve_js_path,
@@ -9,6 +11,7 @@ from rune.analyzer import (
     _strip_jsonc,
     analyze_dependencies,
 )
+from rune.config import EXTENSION_LANGUAGE_MAP
 from rune.traverser import traverse_repo
 
 
@@ -225,3 +228,26 @@ def test_a_vue_component_resolves_aliases_too(tmp_path):
         },
     )
     assert ("src/App.vue", "src/components/X.vue") in edges
+
+
+# ── One file never costs the others their imports ──
+
+
+def test_no_supported_language_empties_the_import_map(tmp_path, caplog):
+    # The Java and Kotlin reader took two arguments and was given three: one .java file emptied the whole map.
+    extensions = [ext for ext, language in EXTENSION_LANGUAGE_MAP.items() if language in SUPPORTED_LANGUAGES]
+    others = {f"other/file{ext}": "import java.util.List;\n" for ext in extensions}
+
+    edges = _edges(tmp_path, {**others, "app.py": "import util\n", "util.py": ""})
+
+    assert {".java", ".kt"} <= set(extensions)
+    assert ("app.py", "util.py") in edges
+    assert "extract_failed" not in caplog.text
+
+
+def test_a_reader_that_crashes_costs_only_its_own_file(tmp_path, monkeypatch):
+    monkeypatch.setitem(analyzer._EXTRACTORS, "Go", lambda *_args: 1 / 0)
+
+    edges = _edges(tmp_path, {"main.go": 'import "fmt"\n', "app.py": "import util\n", "util.py": ""})
+
+    assert ("app.py", "util.py") in edges
