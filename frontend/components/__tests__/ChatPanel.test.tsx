@@ -28,3 +28,28 @@ it("waits for history before sending and reports failed writes", async () => {
   expect((await screen.findByRole("alert")).textContent).toContain("could not be saved");
   expect(screen.getByText("Question")).toBeTruthy();
 });
+
+it("renders regular and collapsed tables in saved replies and preserves fenced examples", async () => {
+  const content = [
+    "| Store | Purpose |",
+    "| --- | --- |",
+    "| MongoDB | Messages |",
+    "",
+    String.raw`\| Aspect | Choice | | --- | --- | | **Search** | Milvus |`,
+    "\\| Block | Library | | --- | --- | | API | `FastAPI` |",
+    "",
+    "```markdown",
+    "| A | B | | --- | --- | | C | D |",
+    "```",
+  ].join("\n");
+  vi.mocked(getMessages).mockResolvedValue([{ role: "assistant", content, timestamp: 1 }]);
+  const repo = { repo_id: "abc", repo_name: "kavi", owner: "owner" } as AnalyzeResponse;
+  HTMLElement.prototype.scrollIntoView = vi.fn();
+  const { container } = render(<ChatPanel repoData={repo} sessionId="saved" />);
+
+  expect(await screen.findAllByRole("table")).toHaveLength(3);
+  expect(screen.getByRole("columnheader", { name: "Aspect" })).toBeTruthy();
+  expect(screen.getByRole("cell", { name: "Milvus" })).toBeTruthy();
+  expect(screen.getByRole("cell", { name: "FastAPI" })).toBeTruthy();
+  expect(container.querySelector("pre code")?.textContent).toContain("| A | B | | --- | --- | | C | D |");
+});

@@ -22,7 +22,9 @@ import {
 } from "react";
 import { ArrowUp } from "lucide-react";
 import ReactMarkdown from "react-markdown";
+import remarkGfm from "remark-gfm";
 import { cn } from "@/lib/utils";
+import { remarkCollapsedTables } from "@/lib/chatMarkdown";
 import { ScrollArea } from "./ui/ScrollArea";
 import { Kbd } from "./ui/Kbd";
 import { CodeBlockWithFile } from "./CodeRefCard";
@@ -99,7 +101,15 @@ function MarkdownPre({ children, ...rest }: ComponentProps<"pre">) {
   return <pre {...rest}>{children}</pre>;
 }
 
-const markdownComponents = { pre: MarkdownPre };
+function MarkdownTable({ children }: ComponentProps<"table">) {
+  return (
+    <div className="my-4 max-w-full overflow-x-auto rounded-md border border-border focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-signal" tabIndex={0}>
+      <table className="!my-0">{children}</table>
+    </div>
+  );
+}
+
+const markdownComponents = { pre: MarkdownPre, table: MarkdownTable };
 
 const PROSE = [
   "prose prose-sm dark:prose-invert max-w-none break-words",
@@ -121,6 +131,9 @@ const PROSE = [
   "prose-pre:my-3 prose-pre:bg-card prose-pre:border prose-pre:border-border prose-pre:rounded-md prose-pre:max-w-full prose-pre:overflow-x-auto",
   "prose-strong:text-foreground prose-li:my-0.5",
   "prose-a:text-foreground prose-a:underline prose-a:decoration-border prose-a:underline-offset-2 prose-a:break-all",
+  "prose-thead:border-border prose-thead:bg-muted/60 prose-tr:border-border",
+  "prose-th:min-w-28 prose-th:p-2.5 prose-th:!px-3 prose-th:text-foreground",
+  "prose-td:p-2.5 prose-td:!px-3",
 ].join(" ");
 
 interface ChatPanelProps {
@@ -270,7 +283,7 @@ export function ChatPanel({ repoData, sessionId }: ChatPanelProps) {
                       <span className="text-xs font-medium text-muted-foreground">Rune</span>
                     </div>
                     <div className={cn("text-[14px]", PROSE)}>
-                      <ReactMarkdown components={markdownComponents}>
+                      <ReactMarkdown remarkPlugins={[remarkGfm, remarkCollapsedTables]} components={markdownComponents}>
                         {msg.content}
                       </ReactMarkdown>
                     </div>
