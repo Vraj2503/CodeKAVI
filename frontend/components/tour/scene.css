@@ -92,6 +92,8 @@
   --ts-shadow: #634d3526;
   --ts-grid: #8b6e4930;
 }
+/* Block labels are near-black in both themes, so the neutral has to be light too, like the eight above. */
+[data-tour-theme="paper"] .tour-workspace .ts-ent.ts-c0:not(.ts-sb) { --ts-c: 34 14% 72%; }
 .tour-workspace .ts-scene .ts-ent:not(:where(.ts-sb)) .ts-ft {
   fill: color-mix(in oklab, hsl(var(--ts-c)) 71%, #fff);
 }

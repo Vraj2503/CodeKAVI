@@ -15,7 +15,7 @@ import { AppRail } from "@/components/shell/AppRail";
 import { TopBar } from "@/components/shell/TopBar";
 import { Inspector } from "@/components/shell/Inspector";
 import { useParams, usePathname, useRouter, useSearchParams } from "next/navigation";
-import { useState, type MouseEvent } from "react";
+import { useRef, useState, type MouseEvent } from "react";
 import { flushSync } from "react-dom";
 import { Menu } from "lucide-react";
 
@@ -43,6 +43,7 @@ function RepoLayoutInner({ children }: { children: React.ReactNode }) {
   const dark = isTour ? tourDark : mindmapDark;
   const setDark = isTour ? setTourDark : setMindmapDark;
   const router = useRouter();
+  const wipe = useRef<Animation>(null);
 
   function toggleTheme(event: MouseEvent<HTMLButtonElement>) {
     const toggle = () => setDark((current) => !current);
@@ -58,12 +59,14 @@ function RepoLayoutInner({ children }: { children: React.ReactNode }) {
       Math.max(y, window.innerHeight - y),
     );
 
+    // Chromium crashes the tab if a new transition starts while this still animates the old one's snapshot.
+    wipe.current?.cancel();
     const transition = document.startViewTransition({
       update: () => flushSync(toggle),
       types: ["workbench-theme"],
     });
     void transition.ready.then(() => {
-      document.documentElement.animate(
+      wipe.current = document.documentElement.animate(
         { clipPath: [`circle(0px at ${x}px ${y}px)`, `circle(${radius}px at ${x}px ${y}px)`] },
         { duration: 750, easing: "cubic-bezier(.25, .8, .35, 1)", pseudoElement: "::view-transition-new(root)" },
       );
