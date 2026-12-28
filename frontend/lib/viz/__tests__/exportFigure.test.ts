@@ -31,3 +31,12 @@ describe("export cropping", () => {
     expect(out).toContain('height="442"');
   });
 });
+
+describe("a figure drawn for print", () => {
+  it("keeps its printed size and carries its own styles", () => {
+    const out = serializeSvg(makeSvg(0), null, { unit: "pt", css: "@font-face{font-family:X}" });
+    expect(out).toContain('width="800pt"');
+    expect(out).toContain('height="500pt"');
+    expect(out).toContain("<style>@font-face{font-family:X}</style>");
+  });
+});

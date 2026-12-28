@@ -1277,18 +1277,24 @@ async def visualize_neural_network(
 
     Zero LLM cost — returns pre-extracted data from analysis cache.
     Optionally filter to a specific model with ?model=ModelName.
+
+    `records` are the models read in full (rune/nn), which the view draws as figures;
+    absent from analyses made before pipeline 10.
     """
     result, _ = await _load_repo(repo_id, cache, user_id)
 
     nn_models = result.get("nn_models", [])
+    nn_records = result.get("nn_records", [])
 
     if model:
         nn_models = [m for m in nn_models if m.get("name") == model]
+        nn_records = [r for r in nn_records if r.get("name") == model]
 
     return {
         "type": "neural_network",
         "data": {
             "models": nn_models,
+            "records": nn_records,
             "count": len(nn_models),
         },
     }

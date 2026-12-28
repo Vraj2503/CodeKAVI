@@ -1,8 +1,9 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 "use client";
 
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState, type CSSProperties } from "react";
 import {
+  ArrowLeft,
   Info,
   Download,
   Loader2,
@@ -12,10 +13,15 @@ import {
   Maximize2,
 } from "lucide-react";
 import type { NNModel } from "@/lib/api";
+import { figureFont } from "@/components/nn/figureFont";
+import { NNSceneSvg } from "@/components/nn/NNSceneSvg";
+import { figure } from "@/lib/nn/figure";
+import type { NNModel as NNRecord } from "@/lib/nn/ir";
+import { WIDTH, type Scene } from "@/lib/nn/scene";
 import { FigureCanvas } from "./FigureCanvas";
 import { FigureEditor } from "./FigureEditor";
 import { NNEditor } from "./NNEditor";
-import { exportFigure, figureSlug } from "@/lib/viz/exportFigure";
+import { exportFigure, figureSlug, type ExportFormat } from "@/lib/viz/exportFigure";
 import { emptyModel, addLayer } from "@/lib/viz/figureModel";
 import {
   PALETTES,
@@ -47,7 +53,14 @@ import { toast } from "sonner";
  * material, and the export matches exactly what is on screen.
  */
 
-function ModelFigure({ model: detected }: { model: NNModel }) {
+interface ModelFigureProps {
+  model: NNModel;
+  /** Changes to it from before, and what to do with them on the way back to the figure. */
+  sketch?: NNModel;
+  onBack?: (sketch: NNModel) => void;
+}
+
+function ModelFigure({ model: detected, sketch, onBack }: ModelFigureProps) {
   const svgRef = useRef<SVGSVGElement>(null);
   // Scopes marker/pattern/gradient ids. Two figures on one page would
   // otherwise share `url(#glow-…)` and the second would inherit the first's.
@@ -58,8 +71,7 @@ function ModelFigure({ model: detected }: { model: NNModel }) {
   const [surfaceId, setSurfaceId] = useState<SurfaceId>("paper");
   const [surfaceTouched, setSurfaceTouched] = useState(false);
   const [editing, setEditing] = useState(false);
-  const [draft, setDraft] = useState<NNModel>(detected);
-  const [busy, setBusy] = useState<string | null>(null);
+  const [draft, setDraft] = useState<NNModel>(sketch ?? detected);
   const [fullEditor, setFullEditor] = useState(false);
   // Caption fields. Blank label falls back to the model name, so the caption
   // is right without being touched and overridable when the paper disagrees.
@@ -94,22 +106,14 @@ function ModelFigure({ model: detected }: { model: NNModel }) {
     resolvedTheme === "light" ? "paper" : "black",
   );
 
-  const download = async (format: "svg" | "png") => {
+  const download = async (format: ExportFormat) => {
     if (!svgRef.current) return;
-    setBusy(format);
-    try {
-      await exportFigure(svgRef.current, format, {
-        filename: figureSlug(draft.name),
-        scale: 3,
-        // A transparent surface must export with alpha, not a white plate.
-        background: surface.bg === "transparent" ? null : surface.bg,
-      });
-      toast.success(`Exported ${format.toUpperCase()}`);
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Export failed");
-    } finally {
-      setBusy(null);
-    }
+    await exportFigure(svgRef.current, format, {
+      filename: figureSlug(draft.name),
+      scale: 3,
+      // A transparent surface must export with alpha, not a white plate.
+      background: surface.bg === "transparent" ? null : surface.bg,
+    });
   };
 
   return (
@@ -127,6 +131,13 @@ function ModelFigure({ model: detected }: { model: NNModel }) {
           where they could be neither seen nor clicked. Wrapping to a second
           row keeps them reachable at every width. */}
       <div className="mb-2 flex w-full min-w-0 flex-wrap items-center gap-1.5 px-1">
+        {onBack && (
+          <button onClick={() => onBack(draft)} className={PILL}>
+            <ArrowLeft className="h-3.5 w-3.5" />
+            Back to figure
+          </button>
+        )}
+
         <button
           onClick={() => setEditing(!editing)}
           className={cn(
@@ -204,28 +215,7 @@ function ModelFigure({ model: detected }: { model: NNModel }) {
           </div>
         )}
 
-        <div className="flex items-center gap-1.5">
-          {(["svg", "png"] as const).map((f) => (
-            <button
-              key={f}
-              onClick={() => download(f)}
-              disabled={busy !== null}
-              title={
-                f === "svg"
-                  ? "Vector — for LaTeX, Illustrator, print"
-                  : "Raster at 3× ≈ 300dpi"
-              }
-              className="flex h-8 items-center gap-1.5 rounded-full border border-border/60 bg-card/50 px-3 font-sans text-[12px] font-medium text-muted-foreground transition-all hover:border-signal/60 hover:text-signal active:scale-[0.97] disabled:opacity-50"
-            >
-              {busy === f ? (
-                <Loader2 className="h-3 w-3 animate-spin" />
-              ) : (
-                <Download className="h-3 w-3" />
-              )}
-              {f.toUpperCase()}
-            </button>
-          ))}
-        </div>
+        <SaveButtons save={download} />
       </div>
 
       {fullEditor && (
@@ -277,6 +267,53 @@ function ModelFigure({ model: detected }: { model: NNModel }) {
   );
 }
 
+const PILL =
+  "flex h-8 items-center gap-1.5 rounded-full border border-border/60 bg-card/50 px-3 font-sans text-[12px] font-medium text-muted-foreground transition-all hover:border-signal/60 hover:text-signal active:scale-[0.97] disabled:opacity-50";
+
+const DROPDOWN =
+  "h-8 rounded-full border border-border/60 bg-card/50 pl-3 pr-6 font-sans text-[12px] text-muted-foreground outline-none transition-colors hover:border-signal/60 hover:text-signal focus:border-signal";
+
+function SaveButtons({ save }: { save: (format: ExportFormat) => Promise<void> }) {
+  const [busy, setBusy] = useState<ExportFormat | null>(null);
+
+  const download = async (format: ExportFormat) => {
+    setBusy(format);
+    try {
+      await save(format);
+      toast.success(`Exported ${format.toUpperCase()}`);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Export failed");
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  return (
+    <div className="flex items-center gap-1.5">
+      {(["svg", "png"] as const).map((f) => (
+        <button
+          key={f}
+          onClick={() => download(f)}
+          disabled={busy !== null}
+          title={
+            f === "svg"
+              ? "Vector — for LaTeX, Illustrator, print"
+              : "Raster, about 300dpi"
+          }
+          className={PILL}
+        >
+          {busy === f ? (
+            <Loader2 className="h-3 w-3 animate-spin" />
+          ) : (
+            <Download className="h-3 w-3" />
+          )}
+          {f.toUpperCase()}
+        </button>
+      ))}
+    </div>
+  );
+}
+
 function Select({
   value,
   onChange,
@@ -293,7 +330,7 @@ function Select({
       value={value}
       title={title}
       onChange={(e) => onChange(e.target.value)}
-      className="h-8 rounded-full border border-border/60 bg-card/50 px-3 font-sans text-[12px] text-muted-foreground outline-none transition-colors hover:border-signal/60 hover:text-signal focus:border-signal"
+      className={DROPDOWN}
     >
       {options.map((o) => (
         <option key={o.value} value={o.value}>
@@ -301,6 +338,88 @@ function Select({
         </option>
       ))}
     </select>
+  );
+}
+
+// ── Models read in full ──────────────────────────────────────────────────
+interface Drawn {
+  record: NNRecord;
+  scene: Scene;
+}
+
+/** The figures for the models that can be drawn in full, or null while they're being drawn. */
+function useFigures(records: NNRecord[] | undefined): Drawn[] | null {
+  const [drawn, setDrawn] = useState<{ from: NNRecord[]; figures: Drawn[] } | null>(null);
+
+  useEffect(() => {
+    if (!records?.length) return;
+    let stale = false;
+    Promise.all(
+      records.map((record) =>
+        figure(record).then(
+          (scene) => ({ record, scene }),
+          () => null, // it can't be drawn in full, so the older view shows it
+        ),
+      ),
+    ).then((all) => {
+      if (!stale) setDrawn({ from: records, figures: all.filter((d) => d !== null) });
+    });
+    return () => {
+      stale = true;
+    };
+  }, [records]);
+
+  if (!records?.length) return [];
+  return drawn?.from === records ? drawn.figures : null;
+}
+
+/** A model's figure. `older` is the view's other diagram of the same class: much rougher, but it can be edited. */
+function DrawnFigure({ drawn: { record, scene }, older }: { drawn: Drawn; older?: NNModel }) {
+  const svgRef = useRef<SVGSVGElement>(null);
+  const [editing, setEditing] = useState(false);
+  const [sketch, setSketch] = useState<NNModel>();
+
+  if (editing && older) {
+    const back = (changed: NNModel) => {
+      setSketch(changed);
+      setEditing(false);
+    };
+    return <ModelFigure model={older} sketch={sketch} onBack={back} />;
+  }
+
+  const save = async (format: ExportFormat) => {
+    if (!svgRef.current) return;
+    await exportFigure(svgRef.current, format, {
+      filename: figureSlug(`${record.name} ${record.configuration.label}`),
+      scale: 4, // 7 inches at 288dpi
+      background: null, // it draws its own paper
+      unit: "pt",
+      css: await figureFont(),
+    });
+  };
+
+  return (
+    <div className="w-full min-w-0 max-w-full">
+      <div className="mb-2 flex w-full min-w-0 flex-wrap items-center gap-1.5 px-1">
+        {older && (
+          <button
+            onClick={() => setEditing(true)}
+            title="A rougher diagram of this model that you can change"
+            className={PILL}
+          >
+            <Pencil className="h-3.5 w-3.5" />
+            Editable sketch
+          </button>
+        )}
+        <SaveButtons save={save} />
+      </div>
+      <div
+        className="nn-figure w-full min-w-0 max-w-full rounded-2xl border border-border/60"
+        style={{ "--shape": WIDTH / scene.height } as CSSProperties}
+      >
+        <NNSceneSvg ref={svgRef} scene={scene} />
+      </div>
+    </div>
   );
 }
 
@@ -314,10 +433,39 @@ interface NeuralNetworkVizProps {
 export function NeuralNetworkViz({ models, data, workbench }: NeuralNetworkVizProps) {
   // Support both direct models prop and data.models from viz pipeline
   const resolvedModels: NNModel[] = models || data?.models || [];
-  const [modelIndex, setModelIndex] = useState(0);
+  const figures = useFigures(data?.records);
+  /** The models picked so far, the last one showing. The others stay on the page with their edits. */
+  const [picked, setPicked] = useState([0]);
   const [scratch, setScratch] = useState<NNModel | null>(null);
 
-  if (resolvedModels.length === 0) {
+  if (figures === null) {
+    return (
+      <div role="status" className="flex h-full min-h-[400px] items-center justify-center gap-2 text-sm text-muted-foreground">
+        <Loader2 className="h-4 w-4 animate-spin" />
+        Drawing the model…
+      </div>
+    );
+  }
+
+  // The figures first, then the older view for every class without one.
+  const fileOf = ({ record }: Drawn) => record.id.split("::")[0];
+  const olderOf = (drawn: Drawn) =>
+    resolvedModels.find((m) => m.name === drawn.record.name && m.file === fileOf(drawn));
+  const covered = new Set(figures.map(olderOf));
+  const entries = [
+    ...figures.map((drawn) => ({
+      label: drawn.scene.title,
+      file: fileOf(drawn),
+      view: <DrawnFigure drawn={drawn} older={olderOf(drawn)} />,
+    })),
+    ...resolvedModels
+      .filter((model) => !covered.has(model))
+      .map((model) => ({ label: model.name, file: model.file, view: <ModelFigure model={model} /> })),
+  ];
+  /** Many files can have a class called Block. */
+  const shared = (label: string) => entries.filter((e) => e.label === label).length > 1;
+
+  if (entries.length === 0) {
     // No detected model is not a dead end — the editor can build one from
     // scratch, which is half the point of shipping it.
     if (scratch) return <ModelFigure model={scratch} />;
@@ -352,27 +500,29 @@ export function NeuralNetworkViz({ models, data, workbench }: NeuralNetworkVizPr
   }
 
   if (workbench) {
-    const activeIndex = Math.min(modelIndex, resolvedModels.length - 1);
+    const activeIndex = Math.min(picked[picked.length - 1], entries.length - 1);
     return (
       <div className="wb-network">
-        {resolvedModels.length > 1 && (
-          <select aria-label="Neural network model" value={activeIndex} onChange={event => setModelIndex(Number(event.target.value))}>
-            {resolvedModels.map((model, index) => <option key={index} value={index}>{model.name}</option>)}
+        {entries.length > 1 && (
+          <select aria-label="Neural network model" className={cn(DROPDOWN, "mb-2 ml-1")} value={activeIndex} onChange={event => setPicked([...picked, Number(event.target.value)])}>
+            {entries.map(({ label, file }, index) => <option key={index} value={index}>{shared(label) ? `${label} · ${file}` : label}</option>)}
           </select>
         )}
-        {resolvedModels.map((model, index) => (
-          <div key={index} hidden={index !== activeIndex} className="wb-network-model">
-            <ModelFigure model={model} />
-          </div>
-        ))}
+        {entries.map(({ view }, index) =>
+          index === activeIndex || picked.includes(index) ? (
+            <div key={index} hidden={index !== activeIndex} className="wb-network-model">
+              {view}
+            </div>
+          ) : null,
+        )}
       </div>
     );
   }
 
   return (
     <div className="w-full space-y-10">
-      {resolvedModels.map((model, idx) => (
-        <ModelFigure key={`${model.name}-${idx}`} model={model} />
+      {entries.map(({ label, view }, index) => (
+        <div key={`${label}-${index}`}>{view}</div>
       ))}
     </div>
   );

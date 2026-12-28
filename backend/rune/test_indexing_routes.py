@@ -126,6 +126,7 @@ def pipeline(monkeypatch):
         module_graph={},
         selected_files=[],
         nn_models=[],
+        nn_records=[],
         symbol_graph={"nodes": [], "edges": []},
     )
 

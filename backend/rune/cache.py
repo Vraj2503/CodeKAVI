@@ -67,7 +67,9 @@ ANALYSIS_VERSION = "3"
 #      caller file's own function; routes carry their router's prefix; profiles carry real line counts
 #   9: a Java or Kotlin file no longer empties the import graph; JS/TS edges really carry the names
 #      they import (the fingerprint step dropped them); records carry github_url
-PIPELINE_VERSION = 9
+#   10: neural networks read in full are saved for the NN view's figures (nn_records); nn_models comes
+#      from whole files again, not the first 4KB of each
+PIPELINE_VERSION = 10
 
 # Writes to one repo's record are serialized by a lock picked from this pool
 # (striped by repo_id, so the pool stays fixed-size however many repos pass
