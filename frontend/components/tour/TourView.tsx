@@ -1,7 +1,8 @@
 "use client";
 
-import { useEffect, useEffectEvent, useMemo, useRef, useState, type ReactNode } from "react";
-import { BookOpen, Link2, List, Network, X } from "lucide-react";
+import { useEffect, useEffectEvent, useId, useMemo, useRef, useState, type ReactNode } from "react";
+import { BookOpen, Link2, List, Network, PanelRightClose, PanelRightOpen, X } from "lucide-react";
+import { ContentLoader } from "@/components/twin-orbit";
 import { FailureState } from "@/components/FailureState";
 import { buildRippleModel, buildStandsModel, callText, tagText } from "@/lib/tour/engine";
 import type { CallsModel, StreetBlock, StreetModel } from "@/lib/tour/engine/types";
@@ -24,14 +25,15 @@ import "./tour.css";
 
 export default function TourView({ repoId }: { repoId: string }) {
   const data = useTourModel(repoId);
-  if (data.failure) return <FailureState failure={data.failure} onRetry={data.retry} />;
+  if (data.failure) {
+    return <FailureState failure={data.failure} retryTitle="Tour failed to load" onRetry={data.retry} />;
+  }
   if (!data.model) {
     return (
-      <div className="tour-loading" role="status">
-        <span className="spin" aria-hidden="true" />
+      <ContentLoader>
         <span>{data.status === "reanalyzing" ? "Rebuilding the analysis…" : data.slow ? "Tour is taking longer than usual…" : "Opening Tour…"}</span>
-        {data.slow && <button type="button" className="btn" onClick={data.retry}>Try again</button>}
-      </div>
+        {data.slow && <button type="button" className="rounded-lg bg-foreground px-5 py-2.5 text-sm text-background" onClick={data.retry}>Try again</button>}
+      </ContentLoader>
     );
   }
   return (
@@ -46,10 +48,12 @@ function TourWorkspace({ repoId, model, text }: {
   text: TextControls;
 }) {
   const [phone, setPhone] = useState(false);
+  const [panelCollapsed, setPanelCollapsed] = useState(false);
   const [packets, setPackets] = useState(true);
   const [dialog, setDialog] = useState<"text" | "keys" | null>(null);
   const workspace = useRef<HTMLDivElement>(null);
   const panel = useRef<HTMLElement>(null);
+  const panelId = useId();
   const { ctx, menu, closeMenu, reviewLoading, street } = useTourWalk(repoId, model, phone, text);
   const { calls, view } = ctx;
   const veil = view.prompt?.kind === "stands" && !view.prompt.answered;
@@ -72,6 +76,7 @@ function TourWorkspace({ repoId, model, text }: {
   useEffect(() => {
     panel.current?.querySelector(".pc")?.scrollTo({ top: 0 });
   }, [view.screen, view.step, view.stage, view.route, view.sym, view.file]);
+
 
   const keydown = useEffectEvent((event: KeyboardEvent) => {
     if (event.defaultPrevented || event.ctrlKey || event.altKey || event.metaKey || dialog || menu) return;
@@ -141,21 +146,40 @@ function TourWorkspace({ repoId, model, text }: {
     case "stands": body = <StandsPanel ctx={ctx} depth={depth?.kind === "street" ? null : depth} />; break;
     case "answer": body = <AnswerPanel ctx={ctx} />; break;
     case "review": body = reviewLoading
-      ? <div className="tour-loading" role="status"><span className="spin" aria-hidden="true" />Opening review cards…</div>
+      ? <ContentLoader>Opening review cards…</ContentLoader>
       : <ReviewPanel ctx={ctx} />; break;
     case "state": body = <StatePanel ctx={ctx} />; break;
     default: body = model.system.nodes.length ? <HomePanel ctx={ctx} />
       : <StatePanel ctx={{ ...ctx, view: { ...view, state: "empty" } }} />;
   }
 
-  // One rule with TourCanvas (scene.ts): a phone shows the map where it carries the step, not on a street.
-  const noMap = phone && !mapOnPhone(view);
+  const noMap = phone && !panelCollapsed && !mapOnPhone(view);
+  const toggleLabel = panelCollapsed ? "Show tour panel" : "Hide tour panel";
+  const toggle = (
+    <button
+      type="button"
+      className="tour-map-playback tour-panel-toggle"
+      aria-label={toggleLabel}
+      title={toggleLabel}
+      aria-expanded={!panelCollapsed}
+      aria-controls={panelId}
+      onClick={() => setPanelCollapsed((collapsed) => !collapsed)}
+    >
+      {panelCollapsed ? <PanelRightOpen size={16} aria-hidden="true" /> : <PanelRightClose size={16} aria-hidden="true" />}
+    </button>
+  );
   return (
-    <div className={"tour-workspace" + (phone ? " is-phone" : "") + (noMap ? " no-map" : "")} data-screen={view.screen} ref={workspace}>
+    <div className={"tour-workspace" + (phone ? " is-phone" : "") + (noMap ? " no-map" : "") + (panelCollapsed ? " panel-collapsed" : "")} data-screen={view.screen} ref={workspace}>
       <TourCanvas ctx={ctx} depth={depth} street={street} packets={packets}
+        hidden={noMap}
         onTogglePackets={() => setPackets((value) => !value)}
         onStep={(step) => ctx.go(view.screen === "predict" ? "learn" : view.screen, { step })} />
-      <section className="panel" aria-label="Tour instructions" ref={panel}>{body}</section>
+      <div className="tour-panel-slot">
+        <section id={panelId} className="panel" aria-label="Tour instructions" ref={panel} inert={panelCollapsed}>
+          {body}
+        </section>
+        {toggle}
+      </div>
       {menu && (
         <TourMenu ctx={ctx} anchor={menu} packets={packets} onPackets={() => setPackets((p) => !p)}
           onDialog={setDialog} close={closeMenu} />

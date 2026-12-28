@@ -1,6 +1,6 @@
 "use client";
 
-import { TwinOrbit } from "@/components/twin-orbit";
+import { ContentLoader } from "@/components/twin-orbit";
 
 import "@xyflow/react/dist/style.css";
 import {
@@ -278,15 +278,15 @@ function GraphCanvasInner({ repoId }: GraphCanvasProps) {
 
   if (status === "loading" || status === "polling") {
     return (
-      <div className="flex h-full w-full flex-col items-center justify-center gap-5 text-sm text-muted-foreground">
-        <TwinOrbit data-content-loader className="size-2" />
+      <ContentLoader>
         {status === "polling" ? "Re-analyzing repository…" : "Loading graph…"}
-      </div>
+      </ContentLoader>
     );
   }
   if (status === "error" || !payload) {
     return (
       <FailureState
+        retryTitle="Graph failed to load"
         // `!payload` with no classified failure means the response parsed but
         // carried nothing — rare, and still not the user's fault to decode.
         failure={

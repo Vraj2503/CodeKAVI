@@ -176,18 +176,19 @@ function entityParts(doc: Document, e: Entity, g: SVGGElement, ids: DefIds): { l
   }
   const bg = e.box;
   if (!bg) throw new Error(`entity ${e.id} has no geometry`);
-  const rr = [8, 5, 5, 8, 5, 5];
+  const rr = [4, 3, 3, 4, 3, 3];
   const shadow = svgEl(doc, "path", { class: "ts-shadow", d: roundPoly(bg.floor.map(([x, y]): Pt => [x, y + 5]), 7), filter: url(ids.soft) }, g);
   const lift = svgEl(doc, "g", { class: "ts-lift" }, g);
   const lin = svgEl(doc, "g", { class: "ts-lift-in" }, lift);
   const sil = roundPoly(bg.sil, rr);
   svgEl(doc, "path", { class: "ts-glow", d: sil, filter: url(ids.glow) }, lin);
   svgEl(doc, "path", { class: "ts-sil", d: sil }, lin);
-  svgEl(doc, "path", { class: "ts-fr", d: roundPoly(bg.right, [4, 5, 7, 7]) }, lin);
+  svgEl(doc, "path", { class: "ts-fr", d: roundPoly(bg.right, [2, 3, 4, 4]) }, lin);
   svgEl(doc, "path", { class: "ts-side-sheen", d: sil, fill: url(ids.sheen) }, lin);
-  svgEl(doc, "path", { class: "ts-ft", d: roundPoly(bg.top, [8, 5, 6, 5]) }, lin);
-  svgEl(doc, "path", { class: "ts-top-sheen", d: roundPoly(bg.top.map(([x, y], i): Pt => [x, y + (i === 0 ? 3 : 0)]), [8, 5, 6, 5]) }, lin);
-  const ridge = roundLine([bg.A2, bg.B2, bg.C2], 6);
+  const topCorners = [4, 3, 3, 3];
+  svgEl(doc, "path", { class: "ts-ft", d: roundPoly(bg.top, topCorners) }, lin);
+  svgEl(doc, "path", { class: "ts-top-sheen", d: roundPoly(bg.top.map(([x, y], i): Pt => [x, y + (i === 0 ? 2 : 0)]), topCorners) }, lin);
+  const ridge = roundLine([bg.A2, bg.B2, bg.C2], 3);
   svgEl(doc, "path", { class: "ts-bevel", d: ridge, transform: "translate(0 1.4)" }, lin);
   svgEl(doc, "path", { class: "ts-edge", d: `${ridge} M${r2(bg.B2[0])},${r2(bg.B2[1] + 3)} L${r2(bg.B[0])},${r2(bg.B[1] - 5)}` }, lin);
   svgEl(doc, "path", { class: "ts-outline", d: sil }, lin);

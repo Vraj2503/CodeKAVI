@@ -151,7 +151,7 @@ function ResolvingState({ reanalyzing }: { reanalyzing: boolean }) {
 
   return (
     <div className="flex flex-1 flex-col items-center justify-center gap-3 text-muted-foreground">
-      <TwinOrbit data-content-loader className="my-3 size-2" />
+      <TwinOrbit data-content-loader />
       {/* When the backend answers 202 we know exactly what the wait is for,
           so say it. A generic "loading" during a two-minute rebuild is what
           made this look like a hang. */}
