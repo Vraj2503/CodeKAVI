@@ -3,7 +3,10 @@
 !.env.example
 cloned_repos/
 output/
+.rune-fingerprints/
 .codekavi-fingerprints/
+.venv/
+venv/
 .mypy_cache/
 .ruff_cache/
 .pytest_cache/

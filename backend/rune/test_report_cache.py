@@ -9,6 +9,7 @@ from fastapi.testclient import TestClient
 from rune import limiter
 from rune.auth import verify_supabase_token
 from rune.cache import AnalysisCache
+from rune.orchestrator import ExplanationOrchestrator
 from rune.routes import explain as explain_routes
 from rune.routes.dependencies import get_cache
 from rune.settings import settings
@@ -172,3 +173,27 @@ def test_a_report_with_a_failed_section_is_not_kept(env):
     _report(client)
 
     assert "report" not in cache.get(REPO)
+
+
+def test_a_kept_report_opens_after_its_clone_is_gone_but_a_new_one_needs_the_code(env, tmp_path):
+    client, cache, provider, _ = env
+    _report(client)
+    provider.calls.clear()
+    cache.set_session_path(REPO, str(tmp_path / "deleted"))  # clones go after a day
+
+    assert [kind for kind, _ in _events(_report(client))].count("section") == 8
+
+    refused = _report(client, refresh=True)
+    assert refused.status_code == 404 and "Re-analyze" in refused.json()["detail"]
+    assert provider.calls == []
+
+
+def test_a_file_named_twice_does_not_end_the_code_samples(tmp_path):
+    paths = [f"f{i}.py" for i in range(7)]
+    for path in paths:
+        (tmp_path / path).write_text(f"# {path}\n", encoding="utf-8")
+    orchestrator = ExplanationOrchestrator(str(tmp_path), {}, {}, [], [{"path": path} for path in paths])
+
+    snippets = orchestrator._extract_snippets("`f0.py` and `f0.py`, then " + ", ".join(f"`{p}`" for p in paths[1:]))
+
+    assert [snippet["file_path"] for snippet in snippets] == paths[:5]

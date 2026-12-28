@@ -14,9 +14,23 @@ import { RepoProvider, useRepo } from "@/components/RepoProvider";
 import { AppRail } from "@/components/shell/AppRail";
 import { TopBar } from "@/components/shell/TopBar";
 import { Inspector } from "@/components/shell/Inspector";
-import { useParams, usePathname, useRouter } from "next/navigation";
-import { useState } from "react";
+import { useParams, usePathname, useRouter, useSearchParams } from "next/navigation";
+import { useState, useSyncExternalStore, type MouseEvent } from "react";
+import { flushSync } from "react-dom";
 import { Menu } from "lucide-react";
+import { WorkbenchTheme } from "@/components/ui/theme-provider";
+
+const themeKey = "codekavi.workbench.theme";
+function subscribeTheme(update: () => void) {
+  window.addEventListener("storage", update);
+  window.addEventListener(themeKey, update);
+  return () => {
+    window.removeEventListener("storage", update);
+    window.removeEventListener(themeKey, update);
+  };
+}
+const readDark = () => localStorage.getItem(themeKey) === "dark";
+const defaultDark = () => false;
 
 function RepoLayoutInner({ children }: { children: React.ReactNode }) {
   const {
@@ -33,11 +47,51 @@ function RepoLayoutInner({ children }: { children: React.ReactNode }) {
   const inspectorOpen = !sidebarCollapsed;
   const [navOpen, setNavOpen] = useState(false);
   const [compact, setCompact] = useState(false);
+  const dark = useSyncExternalStore(subscribeTheme, readDark, defaultDark);
   const pathname = usePathname();
+  const isGraph = pathname.endsWith("/graph");
+  const isTour = pathname.endsWith("/tour");
+  const chart = useSearchParams().get("type");
+  const isMindmap = pathname.endsWith("/visualize") && chart === "mindmap";
+  const isArchitecture = pathname.endsWith("/visualize") && chart === "architecture";
   const router = useRouter();
+  const wipe = useRef<Animation>(null);
+
+  function toggleTheme(event: MouseEvent<HTMLButtonElement>) {
+    const toggle = () => {
+      localStorage.setItem(themeKey, readDark() ? "paper" : "dark");
+      window.dispatchEvent(new Event(themeKey));
+    };
+    if (!document.startViewTransition || window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      toggle();
+      return;
+    }
+    const bounds = event.currentTarget.getBoundingClientRect();
+    const x = bounds.x + bounds.width / 2;
+    const y = bounds.y + bounds.height / 2;
+    const radius = Math.hypot(
+      Math.max(x, window.innerWidth - x),
+      Math.max(y, window.innerHeight - y),
+    );
+
+    // Chromium crashes the tab if a new transition starts while this still animates the old one's snapshot.
+    wipe.current?.cancel();
+    const transition = document.startViewTransition({
+      update: () => flushSync(toggle),
+      types: ["workbench-theme"],
+    });
+    void transition.ready.then(() => {
+      wipe.current = document.documentElement.animate(
+        { clipPath: [`circle(0px at ${x}px ${y}px)`, `circle(${radius}px at ${x}px ${y}px)`] },
+        { duration: 750, easing: "cubic-bezier(.25, .8, .35, 1)", pseudoElement: "::view-transition-new(root)" },
+      );
+    }, () => {
+      // The theme still updates if the browser skips the transition.
+    });
+  }
 
   return (
-    <div className="workbench flex h-dvh w-full overflow-hidden">
+    <div className="workbench flex h-dvh w-full overflow-hidden" data-workbench-theme={isGraph ? undefined : dark ? "dark" : "paper"}>
       <AppRail repoId={repoId} open={navOpen} compact={compact} onClose={() => setNavOpen(false)} onDetails={() => setSidebarCollapsed(false)} />
 
       <div className="flex min-w-0 flex-1 flex-col">
@@ -52,11 +106,18 @@ function RepoLayoutInner({ children }: { children: React.ReactNode }) {
           repoData={repoData}
           inspectorOpen={inspectorOpen}
           onToggleInspector={() => setSidebarCollapsed(inspectorOpen)}
+          themeSwitch={isGraph ? undefined : { view: "workbench", dark, toggle: toggleTheme }}
         /></div>
 
         <div className="relative flex min-h-0 flex-1">
-          <main key={pathname} className={`wb-tab-content flex min-w-0 flex-1 flex-col ${pathname.endsWith("/visualize") ? "wb-visual-main" : "wb-surface wb-view-main"}`}>
-            {children}
+          <main
+            key={pathname}
+            data-tour-theme={isTour ? (dark ? "dark" : "paper") : undefined}
+            data-architecture-theme={isArchitecture ? (dark ? "dark" : "paper") : undefined}
+            data-mindmap-theme={isMindmap ? (dark ? "dark" : "light") : undefined}
+            className={`wb-tab-content flex min-w-0 flex-1 flex-col ${pathname.endsWith("/visualize") ? "wb-visual-main" : "wb-surface wb-view-main"}`}
+          >
+            <WorkbenchTheme value={isGraph ? undefined : dark ? "dark" : "light"}>{children}</WorkbenchTheme>
           </main>
 
           <Inspector

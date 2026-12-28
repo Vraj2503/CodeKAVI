@@ -92,6 +92,7 @@ interface CamTween {
   to: Camera;
   t0: number;
   dur: number;
+  ease: (progress: number) => number;
 }
 interface FlowStep {
   l: Link;
@@ -344,13 +345,17 @@ export function createTourEngine(host: HTMLElement, opts: EngineOptions = {}): T
     }
   }
 
-  function moveCam(target: Camera, animate: boolean): void {
+  function moveCam(target: Camera, animate: boolean, resizing = false): void {
     if (!cam || !animate || reduced) {
       camTween = null;
       applyCam(target);
       return;
     }
-    camTween = { from: { ...cam }, to: target, t0: now(), dur: CAM_MS };
+    camTween = {
+      from: { ...cam }, to: target, t0: now(),
+      dur: resizing ? 220 : CAM_MS,
+      ease: resizing ? EASE.out : EASE.inOut,
+    };
     kick();
   }
 
@@ -376,7 +381,7 @@ export function createTourEngine(host: HTMLElement, opts: EngineOptions = {}): T
     if (camTween) {
       const ct = camTween;
       const p = clamp((t - ct.t0) / ct.dur, 0, 1);
-      const k = EASE.inOut(p);
+      const k = ct.ease(p);
       applyCam({ x: lerp(ct.from.x, ct.to.x, k), y: lerp(ct.from.y, ct.to.y, k), w: lerp(ct.from.w, ct.to.w, k), h: lerp(ct.from.h, ct.to.h, k), z: lerp(ct.from.z, ct.to.z, k) });
       if (p >= 1 && camTween === ct) camTween = null;
     }
@@ -1231,7 +1236,7 @@ export function createTourEngine(host: HTMLElement, opts: EngineOptions = {}): T
 
   /* ── focus, spotlight, zoom ──────────────────────────────────────────────── */
 
-  function focus(target: IdSet | "all", o: FocusOptions = {}): void {
+  function focus(target: IdSet | "all", o: FocusOptions = {}, resizing = false): void {
     if (destroyed) return;
     const anim = (o.animate ?? true) && !reduced;
     if (mode === "map" && map) {
@@ -1246,7 +1251,7 @@ export function createTourEngine(host: HTMLElement, opts: EngineOptions = {}): T
       lastFocus = { ids: target, maxZoom: o.maxZoom };
       const keep = !!o.keep && !!cam && boxInside(box, safeRect(cam), 28 / cam.z) && Math.abs(cam.z - next.z) / next.z < 0.14;
       userCam = false;
-      if (!keep) moveCam(next, anim);
+      if (!keep) moveCam(next, anim, resizing);
       return;
     }
     const d = depth;
@@ -1671,7 +1676,6 @@ export function createTourEngine(host: HTMLElement, opts: EngineOptions = {}): T
 
   /* ── size, visibility, motion preference ─────────────────────────────────── */
 
-  let resizeTimer = 0;
   function onResize(): void {
     if (destroyed) return;
     const w = host.clientWidth;
@@ -1680,29 +1684,30 @@ export function createTourEngine(host: HTMLElement, opts: EngineOptions = {}): T
     if (sizeKnown && w === size.w && h === size.h) return;
     const firstReal = !sizeKnown;
     const old = cam;
-    const center = old ? safeCenter(old) : null; // with the old size
+    const previousTarget = userCam && camTween ? camTween.to : old;
+    const center = previousTarget ? safeCenter(previousTarget) : null;
     size = { w, h };
     sizeKnown = true;
-    if (!old || !center) return;
+    if (!old || !previousTarget || !center) return;
     camTween = null;
+    // Set the new viewport dimensions at the current zoom before easing to the new fit.
+    // This prevents the SVG from scaling the old viewBox to the new host size.
+    applyCam({ ...old, w: w / old.z, h: h / old.z });
+    const animate = !firstReal;
     if (userCam && !firstReal) {
-      applyCam(camAt(center[0], center[1], old.z));
+      moveCam(camAt(center[0], center[1], previousTarget.z), animate, true);
       return;
     }
     if (mode === "map" && map) {
-      if (lastFocus) focus(lastFocus.ids, { animate: false, maxZoom: lastFocus.maxZoom });
-      else applyCam(fitCam(boxOf(map.P), 1.2));
+      if (lastFocus) focus(lastFocus.ids, { animate, maxZoom: lastFocus.maxZoom }, true);
+      else moveCam(fitCam(boxOf(map.P), 1.2), animate, true);
     } else if (depth && depth.model.kind === "street") {
-      applyCam(camAt(center[0], center[1], old.z));
-      followBlock(depth.model.current, false);
-    } else if (depth) applyCam(fitCam(depth.box, 1.15));
+      followBlock(depth.model.current, animate);
+    } else if (depth) moveCam(fitCam(depth.box, 1.15), animate, true);
   }
   const ro =
     typeof win.ResizeObserver === "function"
-      ? new win.ResizeObserver(() => {
-          win.clearTimeout(resizeTimer);
-          resizeTimer = win.setTimeout(onResize, 150);
-        })
+      ? new win.ResizeObserver(onResize)
       : null;
   ro?.observe(host);
 
@@ -1744,7 +1749,6 @@ export function createTourEngine(host: HTMLElement, opts: EngineOptions = {}): T
     destroyed = true;
     if (rafId) win.cancelAnimationFrame(rafId);
     rafId = 0;
-    win.clearTimeout(resizeTimer);
     win.clearTimeout(wheelTimer);
     ro?.disconnect();
     io?.disconnect();

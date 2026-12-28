@@ -26,6 +26,7 @@ from rune.config import is_test_path, shown_in_views
 from rune.fact_store import file_description, top_symbols
 from rune.graph import choose_modules, detect_cycles
 from rune.graph_assembler import compute_flags
+from rune.tour.source import on_github
 
 #: Bump when the stages a record yields change: prose written for the old stages is then rewritten
 #: (tour/text.py ``usable``). 2: build files left out, kinds from roles, real line counts.
@@ -774,7 +775,7 @@ def build_model(
             "owner": owner,
             "name": name,
             "sha": sha,
-            "github": f"https://github.com/{owner}/{name}" if owner and name else None,
+            "github": f"https://github.com/{owner}/{name}" if owner and name and on_github(record) else None,
             "files": len(profiles),
             "shown": len(shown),
         },

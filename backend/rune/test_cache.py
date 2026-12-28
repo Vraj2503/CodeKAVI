@@ -10,6 +10,7 @@ from typing import Any, ClassVar
 
 import httpx
 
+from rune import cache as cache_module
 from rune.cache import AnalysisCache
 from rune.settings import settings
 
@@ -170,3 +171,41 @@ def test_a_signature_that_names_no_commit_is_never_looked_up(monkeypatch):
 
     assert cache.resolve_signature("not-a-signature") is None
     assert lookup.queries == 0
+
+
+# ── What memory holds ──
+
+
+def _offline_cache() -> AnalysisCache:
+    cache = AnalysisCache()
+    cache._redis_available = cache._supabase_available = False
+    return cache
+
+
+def test_memory_is_limited_by_size_and_drops_the_oldest_record_first(monkeypatch):
+    monkeypatch.setattr(cache_module, "_MEMORY_JSON_BYTES", 1000)
+    cache = _offline_cache()
+
+    for i in range(4):
+        cache.set(f"repo{i}", {"blob": "x" * 350})  # two fit
+
+    assert [repo_id for repo_id, _record in cache.memory_records()] == ["repo2", "repo3"]
+
+
+def test_a_record_over_the_whole_limit_does_not_leave_its_older_version_behind(monkeypatch):
+    monkeypatch.setattr(cache_module, "_MEMORY_JSON_BYTES", 1000)
+    cache = _offline_cache()
+    cache.set("repo", {"blob": "old"})
+
+    cache.set("repo", {"blob": "x" * 2000})
+
+    assert cache.get("repo") is None  # Redis or Supabase answers with the new one
+
+
+def test_a_clone_the_clean_up_deleted_is_not_handed_out(tmp_path):
+    cache = _offline_cache()
+    cache.set_session_path("here", str(tmp_path))
+    cache.set_session_path("gone", str(tmp_path / "deleted"))
+
+    assert cache.get_session_path("here") == str(tmp_path)
+    assert cache.get_session_path("gone") is None

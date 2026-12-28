@@ -42,15 +42,15 @@ both `:root` and `.dark`; the accessor layer is `lib/viz/tokens.ts`.
 
 | Purpose | Token | Accessor |
 |---|---|---|
-| Categorical (node type, module, layer, depth) | `--viz-cat-1` … `--viz-cat-8` | `catVar(i)`, `typeVar(type)` |
-| Text drawn **on** a categorical fill | `--viz-cat-ink` | `catInkVar(a?)` |
+| Categorical (node type, module, layer, depth) | `--viz-cat-1` … `--viz-cat-8` | `catVar(i)` |
+| Text drawn **on** a categorical fill | `--viz-cat-ink` | `cssVar("viz-cat-ink")` |
 | Sequential ramp (heat) | `--viz-seq-from` / `--viz-seq-to` | `seqScale([min,max])` |
-| Chart surfaces and ink | `--viz-surface`, `--viz-ink`, `--viz-ink-dim`, `--viz-edge` | `surfaceVar`, `inkVar`, `inkDimVar`, `edgeVar` |
-| "This is the active thing" | `--viz-highlight` | `highlightVar(a?)` |
+| Chart surfaces and ink | `--viz-surface`, `--viz-ink`, `--viz-ink-dim`, `--viz-edge` | `cssVar("viz-surface")`, `inkVar`, `inkDimVar`, `edgeVar` |
+| "This is the active thing" | `--viz-highlight` | `cssVar("viz-highlight")` |
 
 ### Live vs concrete — this distinction matters
 
-- `cssVar` / `catVar` / `inkVar` / `typeVar` return a **live** `hsl(var(--x))`
+- `cssVar` / `catVar` / `inkVar` return a **live** `hsl(var(--x))`
   string. Assign straight to an SVG attribute; the browser re-resolves it on
   every paint, so a theme flip updates the chart with **no re-render and no
   redraw**. Prefer this everywhere you can.
@@ -219,7 +219,7 @@ Non-negotiable:
 | Property | Floor |
 |---|---|
 | Type size | **10px**. No exceptions — 8px and 9px labels were unreadable. |
-| Contrast | 4.5:1, including label-on-fill. Use `catInkVar()` on categorical fills and `inkOnFill()` on a computed ramp colour. |
+| Contrast | 4.5:1, including label-on-fill. Use `cssVar("viz-cat-ink")` on categorical fills and `inkOnFill()` on a computed ramp colour. |
 | Target size | 44×44px for every control |
 | Focus | Visible `:focus-visible` ring on every control and every focusable node |
 

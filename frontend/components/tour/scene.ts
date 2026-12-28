@@ -25,11 +25,6 @@ export interface MapState {
 
 type LinkId = (from: string, to: string) => string | null;
 
-/** The scene a screen draws on: the system map or one stage's files. */
-export function sceneKeyFor(v: View): string {
-  return v.screen === "stage" && v.stage ? `stage:${v.stage}` : "system";
-}
-
 const PHONE_MAP_SCREENS: readonly View["screen"][] = ["learn", "recall", "changes", "ask", "predict", "stage"];
 
 /**

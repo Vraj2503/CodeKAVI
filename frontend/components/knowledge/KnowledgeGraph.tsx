@@ -11,7 +11,7 @@ import {
   type EdgeTypes,
   type NodeMouseHandler,
 } from "@xyflow/react";
-import { useTheme } from "@/components/ui/theme-provider";
+import { useResolvedTheme } from "@/components/ui/theme-provider";
 import { warmElkLayout } from "@/lib/graph/elkLayout";
 import type { KnowledgeGraphPayload } from "@/lib/api";
 import { useKnowledgeLayout } from "@/hooks/useKnowledgeLayout";
@@ -66,8 +66,7 @@ function KnowledgeGraphInner({
     warmElkLayout();
   }, []);
 
-  const { resolvedTheme } = useTheme();
-  const colorMode = typeof document !== "undefined" && document.querySelector(".workbench") ? "dark" : resolvedTheme === "light" ? "light" : "dark";
+  const colorMode = useResolvedTheme() === "light" ? "light" : "dark";
 
   const { layout, isLayingOut } = useKnowledgeLayout(payload);
 

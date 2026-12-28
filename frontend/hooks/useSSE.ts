@@ -2,6 +2,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
 import { useState, useRef, useCallback, useEffect } from "react";
+import { failureText } from "@/lib/errors";
 import { supabase } from "@/lib/supabase";
 
 interface SSECallbacks {
@@ -112,9 +113,8 @@ export function useSSE(callbacks: SSECallbacks) {
         });
 
         if (!response.ok) {
-          const errorText = await response.text();
           callbacksRef.current.onError?.({
-            message: `Stream failed: ${response.status} ${errorText}`,
+            message: await failureText(response, `Request failed (${response.status})`),
           });
           setIsStreaming(false);
           return;

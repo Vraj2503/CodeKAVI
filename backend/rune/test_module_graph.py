@@ -41,17 +41,14 @@ def test_the_split_shows_links_the_top_level_hid():
         {"source": "backend/main.py", "target": "backend/rune/routes/r1.py"},
         {"source": "frontend/app/p0.tsx", "target": "frontend/lib/l0.ts"},
     ]
-    before = build_module_graph({"edges": edges}, [{"path": p} for p in paths], depth=1)
-    after = build_module_graph({"edges": edges}, [{"path": p} for p in paths])
+    graph = build_module_graph({"edges": edges}, [{"path": p} for p in paths])
 
-    assert before["connections"] == []
-    assert {(c["source"], c["target"]) for c in after["connections"]} == {
+    assert {(c["source"], c["target"]) for c in graph["connections"]} == {
         ("backend/rune/routes", "backend/rune"),
         ("backend", "backend/rune/routes"),
         ("frontend/app", "frontend/lib"),
     }
-    assert before["grouping"] == {"depth": 1}
-    assert after["grouping"]["strategy"] == "split_largest"
+    assert graph["grouping"]["strategy"] == "split_largest"
 
 
 def test_a_flat_repo_stays_at_its_top_level_folders():

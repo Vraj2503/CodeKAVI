@@ -21,7 +21,7 @@ import { useKnowledgeGraph } from "@/hooks/useKnowledgeGraph";
 import type { VizType, KnowledgeGraphPayload } from "@/lib/api";
 import { FailureState } from "@/components/FailureState";
 import { DownloadMenu } from "./DownloadMenu";
-import { TwinOrbit } from "@/components/twin-orbit";
+import { ContentLoader, TwinOrbit } from "@/components/twin-orbit";
 
 // Lazy-load D3 viz components
 const ArchitectureGraph = dynamic(
@@ -88,14 +88,7 @@ function KnowledgeGraphViz({
 }
 
 function VizSkeleton() {
-  return (
-    <div className="w-full h-full flex flex-col items-center justify-center">
-      <TwinOrbit data-content-loader className="size-2 text-primary mb-6" />
-      <div className="text-muted-foreground">
-        Drawing chart…
-      </div>
-    </div>
-  );
+  return <ContentLoader>Drawing chart…</ContentLoader>;
 }
 
 /**
@@ -297,12 +290,9 @@ export function FocusedVisualization({
                 initial={{ opacity: 0 }}
                 animate={{ opacity: 1 }}
                 exit={{ opacity: 0 }}
-                className="flex flex-col items-center gap-5 text-center"
+                className="flex flex-col items-center gap-3 text-center"
               >
-                <TwinOrbit data-content-loader className="size-3 text-primary" />
-                <p className="text-foreground font-medium text-lg">
-                  Building the {config.label.toLowerCase()}…
-                </p>
+                <ContentLoader>Building the {config.label.toLowerCase()}…</ContentLoader>
                 {/* Past 12s. Saying nothing here is what makes a slow request
                     feel identical to a hung one. */}
                 {state.slow && (
@@ -322,7 +312,11 @@ export function FocusedVisualization({
                 exit={{ opacity: 0, scale: 0.95 }}
                 className="w-full h-full"
               >
-                <FailureState failure={state.failure} onRetry={onRefresh} />
+                <FailureState
+                  failure={state.failure}
+                  retryTitle="Visualization failed"
+                  onRetry={onRefresh}
+                />
               </motion.div>
             )}
 
@@ -404,7 +398,7 @@ export function FocusedVisualization({
 
               {explanationState.status === "loading" && (
                 <div className="flex flex-col items-center gap-5 text-muted-foreground py-10">
-                  <TwinOrbit className="my-3 size-2 text-primary" />
+                  <TwinOrbit className="size-[23px]" />
                   <p className="animate-pulse font-medium text-foreground text-base">
                     Reading chart data…
                   </p>
@@ -469,29 +463,14 @@ function renderVisualization(type: VizType, data: any, repoId: string) {
       return (
         <ArchitectureGraph data={data} />
       );
-    case "mindmap": {
-      // Pass the root node and expose a provenance badge when the backend
-      // fell back to the static layout (e.g. quota exceeded, LLM error).
-      const fallbackReason = data.meta?.fallback_reason as string | undefined;
+    case "mindmap":
       return (
-        <div className="relative w-full h-full">
-          <RadialMindmap className="relative h-full w-full overflow-hidden rounded-lg" root={data.root || data} />
-          {fallbackReason && (
-            <div
-              aria-label="Mind map is using a static layout"
-              className="absolute top-3 left-1/2 -translate-x-1/2 z-10 flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-muted/90 border border-border/60 text-xs text-muted-foreground pointer-events-none backdrop-blur-sm"
-            >
-              <svg width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden="true">
-                <circle cx="5" cy="5" r="4" stroke="currentColor" strokeWidth="1.2" />
-                <path d="M5 3v2.5" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" />
-                <circle cx="5" cy="7" r="0.6" fill="currentColor" />
-              </svg>
-              Static layout
-            </div>
-          )}
-        </div>
+        <RadialMindmap
+          className="wb-mindmap relative h-full w-full overflow-hidden rounded-lg"
+          palette="workbench"
+          root={data.root || data}
+        />
       );
-    }
     case "neural_network":
       return <NeuralNetworkViz workbench data={data} />;
     case "concentric_radar":
@@ -515,7 +494,7 @@ function isEmptyVisualization(type: VizType, data: any) {
         !data.root || !data.root.children || data.root.children.length === 0
       );
     case "neural_network":
-      return !data.models || data.models.length === 0;
+      return !data.models?.length && !data.records?.length;
     case "knowledge":
       return !data.nodes || data.nodes.length === 0;
     default:

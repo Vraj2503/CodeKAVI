@@ -63,6 +63,52 @@
   outline: none;
 }
 
+.tour-workspace .ts-scene {
+  --ts-outline: hsl(var(--viz-ink) / .52);
+  --ts-edge-ink: #11141b88;
+  --ts-bevel: #ffffff7a;
+  --ts-sheen: #ffffff66;
+  --ts-hi: hsl(var(--foreground));
+  --ts-lo: hsl(var(--background));
+  --ts-shadow: #0008;
+  --ts-grid: #9ba9c31a;
+}
+
+[data-tour-theme="paper"] .tour-workspace .ts-scene {
+  --viz-cat-1: 211 53% 74%;
+  --viz-cat-2: 99 38% 72%;
+  --viz-cat-3: 260 44% 80%;
+  --viz-cat-4: 29 78% 72%;
+  --viz-cat-5: 183 37% 70%;
+  --viz-cat-6: 333 48% 77%;
+  --viz-cat-7: 45 66% 70%;
+  --viz-cat-8: 242 49% 78%;
+  --ts-outline: #30261e;
+  --ts-edge-ink: #362c247a;
+  --ts-bevel: #fff9efb3;
+  --ts-sheen: #fff9ef66;
+  --ts-hi: #fff9ef;
+  --ts-lo: #a79a88;
+  --ts-shadow: #634d3526;
+  --ts-grid: #8b6e4930;
+}
+/* Block labels are near-black in both themes, so the neutral has to be light too, like the eight above. */
+[data-tour-theme="paper"] .tour-workspace .ts-ent.ts-c0:not(.ts-sb) { --ts-c: 34 14% 72%; }
+.tour-workspace .ts-scene .ts-ent:not(:where(.ts-sb)) .ts-ft {
+  fill: color-mix(in oklab, hsl(var(--ts-c)) 71%, #fff);
+}
+.tour-workspace .ts-scene .ts-ent:not(:where(.ts-sb)) .ts-sil {
+  fill: color-mix(in oklab, hsl(var(--ts-c)) 83%, #141721);
+}
+.tour-workspace .ts-scene .ts-ent:not(:where(.ts-sb)) .ts-fr {
+  fill: color-mix(in oklab, hsl(var(--ts-c)) 61%, #141721);
+}
+.tour-workspace .ts-ent:not(.ts-sb) .ts-glyph { stroke: #141721; }
+.tour-workspace .ts-ent:not(.ts-sb) :is(.ts-nlabel, .ts-lang) { fill: #141721; }
+.tour-workspace .ts-ent.ts-active .ts-glow,
+.tour-workspace .ts-sb.ts-cur .ts-glow { opacity: 0; }
+.tour-workspace .ts-overview-labels text { font-family: var(--ts-mono); }
+
 /* gradient stops and the grid */
 .ts-stop-ink {
   stop-color: hsl(var(--foreground));

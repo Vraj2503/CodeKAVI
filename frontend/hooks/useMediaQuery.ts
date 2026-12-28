@@ -18,9 +18,6 @@ import { useCallback, useSyncExternalStore } from "react";
 /** Below this the sidebar overlays the canvas instead of sitting beside it. */
 export const NARROW_QUERY = "(max-width: 1023px)";
 
-/** Coarse pointer — touch. Hover-only affordances are unreachable here. */
-export const COARSE_POINTER_QUERY = "(pointer: coarse)";
-
 export function matches(query: string): boolean {
   if (typeof window === "undefined" || !window.matchMedia) return false;
   return window.matchMedia(query).matches;
@@ -41,6 +38,3 @@ export function useMediaQuery(query: string): boolean {
 
   return useSyncExternalStore(subscribe, getSnapshot, () => false);
 }
-
-/** True on touch devices, where there is no hover to trigger a tooltip. */
-export const useCoarsePointer = () => useMediaQuery(COARSE_POINTER_QUERY);

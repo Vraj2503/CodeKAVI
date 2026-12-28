@@ -10,16 +10,12 @@ import {
   type ReactNode,
 } from "react";
 import {
-  analyzeRepo,
+  analyzeRepoStream,
   restoreRepo,
   type AnalyzeResponse,
   type RestoreResult,
 } from "@/lib/api";
-import {
-  persistAnalyzedRepo,
-  getSessionByRepoId,
-  type Session,
-} from "@/lib/sessions";
+import { persistAnalyzedRepo, getSessionByRepoId } from "@/lib/sessions";
 import { useAuth } from "@/lib/auth-context";
 
 import { toast } from "sonner";
@@ -95,8 +91,6 @@ interface RepoContextValue {
   sidebarCollapsed: boolean;
   setSidebarCollapsed: (collapsed: boolean) => void;
   handleAnalyze: (url: string) => Promise<AnalyzeResponse | null>;
-  handleResumeSession: (session: Session) => void;
-  handleBackToDashboard: () => void;
   /** Re-run resolution from scratch — the action behind "Try again". */
   retryLoad: () => void;
 }
@@ -283,11 +277,17 @@ export function RepoProvider({ children, repoId }: RepoProviderProps) {
           setIsReanalyzing(false);
 
           if (result.status === "ok") {
-            const restoredId = stored?.sessionId ??
-              (await getSessionByRepoId(repoId).catch(() => null))?.id;
+            const session = stored?.sessionId
+              ? null
+              : await getSessionByRepoId(repoId).catch(() => null);
             if (cancelled) return;
-            setSessionId(restoredId ?? null);
-            setRepoData(result.data);
+            setSessionId(stored?.sessionId ?? session?.id ?? null);
+            setRepoData({
+              ...result.data,
+              // Analyses saved before the address was stored come back without one.
+              github_url:
+                result.data.github_url || stored?.github_url || session?.github_url || "",
+            });
             setNeedsReanalysis(false);
             setUnavailable(null);
             return;
@@ -342,7 +342,8 @@ export function RepoProvider({ children, repoId }: RepoProviderProps) {
     setIsAnalyzing(true);
     setError(null);
     try {
-      const data = await analyzeRepo(url);
+      // Streamed: the plain proxy drops a request after 30 silent seconds.
+      const data = await analyzeRepoStream(url, () => {});
       const session = await persistAnalyzedRepo(data);
       if (!session) throw new Error("Sign in again to save this analysis.");
       // A different repository gets its own provider when navigation completes.
@@ -363,48 +364,6 @@ export function RepoProvider({ children, repoId }: RepoProviderProps) {
     }
   }, [repoId]);
 
-  const handleResumeSession = useCallback((session: Session) => {
-    // Try to restore full data from backend cache
-    setIsRestoring(true);
-    setNeedsReanalysis(false);
-
-    restoreRepo(session.repo_id)
-      .then((result) => {
-        if (result.status === "ok") {
-          setRepoData(result.data);
-          setNeedsReanalysis(false);
-          setUnavailable(null);
-        } else {
-          // Cache miss — use minimal data, flag for re-analysis
-          setRepoData(_buildMinimalRepoData(session));
-          setNeedsReanalysis(true);
-          toast.info(
-            "Analysis data has expired. Chat is still available, but visualizations need a re-analysis.",
-            { duration: 6000 },
-          );
-        }
-        setSessionId(session.id);
-        setIsRestoring(false);
-      })
-      .catch(() => {
-        setRepoData(_buildMinimalRepoData(session));
-        setNeedsReanalysis(true);
-        setSessionId(session.id);
-        setIsRestoring(false);
-      });
-  }, []);
-
-  const handleBackToDashboard = useCallback(() => {
-    setRepoData(null);
-    setSessionId(null);
-    setError(null);
-    setNeedsReanalysis(false);
-    setUnavailable(null);
-    // Clearing the data without clearing the guard would leave the next repo
-    // page unresolvable — the one dead end this provider must never re-create.
-    resolvedFor.current = null;
-  }, []);
-
   return (
     <RepoContext.Provider
       value={{
@@ -419,8 +378,6 @@ export function RepoProvider({ children, repoId }: RepoProviderProps) {
         sidebarCollapsed,
         setSidebarCollapsed,
         handleAnalyze,
-        handleResumeSession,
-        handleBackToDashboard,
         retryLoad,
       }}
     >
@@ -519,10 +476,7 @@ function _buildMinimalRepoData(session: SessionMeta): AnalyzeResponse {
       modules: [],
       connections: [],
       graph_json: { nodes: [], edges: [] },
-      mermaid: "",
     },
-    cycles: { has_cycles: false, cycle_count: 0, cycles: [], summary: "" },
-    mermaid: { file_level: "", module_level: "" },
   };
 }
 
@@ -539,11 +493,5 @@ function _buildDevRepoData(repoId: string): AnalyzeResponse {
       languages: { TypeScript: 60, CSS: 20, JavaScript: 15, JSON: 5 },
     }),
     total_size: 128000,
-    cycles: {
-      has_cycles: false,
-      cycle_count: 0,
-      cycles: [],
-      summary: "No cycles",
-    },
   };
 }

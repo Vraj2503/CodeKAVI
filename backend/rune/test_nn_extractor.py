@@ -7,6 +7,8 @@ These pin down which assignments count as their own model and which are already
 folded into an enclosing class.
 """
 
+import json
+
 from rune.nn_extractor import _dedupe_models, extract_models_from_source
 
 
@@ -451,3 +453,23 @@ class Net(nn.Module):
 head = nn.Sequential(nn.Linear(512, 10))
 """
     assert _names(source) == ["Net", "head"]
+
+
+def test_a_literal_json_cannot_carry_is_left_out():
+    # json.dumps wrote `1e999` as Infinity, which no browser parses: the whole response was lost.
+    models = extract_models_from_source(
+        """
+import torch.nn as nn
+
+class Net(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.fc = nn.Linear(4, 2)
+        self.act = nn.LeakyReLU(1e999)
+        self.odd = nn.Dropout(2j)
+""",
+        "net.py",
+    )
+
+    assert len(models[0]["layers"]) == 3
+    json.dumps(models, allow_nan=False)

@@ -1,3 +1,4 @@
+import { loginDestination } from "@/lib/login-destination";
 import { NextResponse } from "next/server";
 import { createSupabaseServerClient } from "@/lib/supabase-server";
 
@@ -7,18 +8,14 @@ import { createSupabaseServerClient } from "@/lib/supabase-server";
  * Supabase redirects here after Google OAuth consent.
  * We exchange the `code` query param for a session using the server-side
  * Supabase client (which has access to the PKCE code verifier in cookies),
- * then redirect to "/".
+ * then return to the requested page.
  */
 export async function GET(request: Request) {
   const { searchParams, origin } = new URL(request.url);
   const code = searchParams.get("code");
   // `next` arrives from the OAuth round trip, so it is attacker-influenceable:
   // accept only same-origin paths, never an absolute or protocol-relative URL.
-  const requestedNext = searchParams.get("next");
-  const next =
-    requestedNext?.startsWith("/") && !requestedNext.startsWith("//")
-      ? requestedNext
-      : "/dashboard";
+  const next = loginDestination(searchParams.get("next"));
 
   if (code) {
     const supabase = await createSupabaseServerClient();
@@ -31,6 +28,8 @@ export async function GET(request: Request) {
     console.error("Auth callback error:", error.message);
   }
 
-  // If something went wrong, redirect to login with an error flag
-  return NextResponse.redirect(`${origin}/login?error=auth_callback_failed`);
+  const retry = new URL("/", origin);
+  retry.searchParams.set("login", next);
+  retry.searchParams.set("error", "auth_callback_failed");
+  return NextResponse.redirect(retry);
 }

@@ -26,14 +26,15 @@ requests never re-parse.
 import logging
 import os
 import re
-import threading
 from bisect import bisect_left
 from typing import Any
 
 import tree_sitter_javascript as tsjs
 import tree_sitter_python as tspy
 import tree_sitter_typescript as tsts
-from tree_sitter import Language, Parser, Query
+from tree_sitter import Language
+
+from rune.parse_limit import read_tree
 
 logger = logging.getLogger(__name__)
 
@@ -65,8 +66,6 @@ _EXT_GRAMMAR: dict[str, str] = {
     ".cts": "typescript",
     ".tsx": "tsx",
 }
-
-SUPPORTED_COMPLEXITY_EXTENSIONS: frozenset[str] = frozenset(_EXT_GRAMMAR)
 
 
 # ─────────────────────────────────────────────
@@ -157,29 +156,6 @@ MAX_PARSE_BYTES = 512 * 1024
 #: MAX_PARSE_BYTES: one generated file should not dominate the symbol graph.
 #: Complexity counts are unaffected — the cap only trims what we *name*.
 MAX_SYMBOLS_PER_FILE = 300
-
-
-# Tree-sitter 0.21 Parser and Query objects mutate internal state during
-# parse()/captures() and are not thread-safe. Classification runs in a thread
-# pool, so each thread builds its own pair once and reuses it for every file —
-# the same arrangement analyzer.py uses.
-_thread_local = threading.local()
-
-
-def _get_parser_and_query(grammar: str) -> tuple[Parser, Query]:
-    """Return this thread's (Parser, Query) for a grammar, building it once."""
-    cache: dict[str, tuple[Parser, Query]] | None = getattr(_thread_local, "cx_parsers", None)
-    if cache is None:
-        cache = {}
-        _thread_local.cx_parsers = cache
-
-    pair = cache.get(grammar)
-    if pair is None:
-        language = _LANGUAGES[grammar]
-        parser = Parser(language)
-        pair = (parser, language.query(_QUERY_SOURCE[grammar]))
-        cache[grammar] = pair
-    return pair
 
 
 # ─────────────────────────────────────────────
@@ -974,8 +950,8 @@ def _extract_symbols(
 
 def _capture_counts(source: str, ext: str, with_symbols: bool = False) -> dict[str, Any] | None:
     """
-    Count `@b` (branch) and `@f` (function) captures in one parse, or None if
-    this language has no parser / the file is too large to be worth parsing.
+    Count `@b` (branch) and `@f` (function) captures in one parse, or None if this
+    language has no parser / the file is too large or too slow to be worth parsing.
 
     With `with_symbols=True` the same parse also yields a `symbols` list — the
     named functions/classes and the calls inside them. The counts are identical
@@ -992,20 +968,13 @@ def _capture_counts(source: str, ext: str, with_symbols: bool = False) -> dict[s
         return None
 
     try:
-        parser, query = _get_parser_and_query(grammar)
-        tree = parser.parse(encoded)
         # A tree with errors still yields usable counts for the parts that did
         # parse — tree-sitter recovers locally rather than giving up on the
         # file. An undercount beats refusing to measure the file at all.
-        captures = query.captures(tree.root_node)
-        # 0.23+ returns {capture_name: [nodes]}; older bindings a list of tuples.
-        # Symbol extraction needs the nodes, so both branches keep them.
-        if isinstance(captures, dict):
-            nodes_by_name = captures
-        else:
-            nodes_by_name = {}
-            for node, name in captures:
-                nodes_by_name.setdefault(name, []).append(node)
+        read = read_tree(_LANGUAGES[grammar], _QUERY_SOURCE[grammar], encoded)
+        if read is None:
+            return None
+        root, nodes_by_name = read
 
         result: dict[str, Any] = {
             "b": len(nodes_by_name.get("b", [])),
@@ -1013,7 +982,7 @@ def _capture_counts(source: str, ext: str, with_symbols: bool = False) -> dict[s
         }
         if with_symbols:
             result["symbols"] = _extract_symbols(nodes_by_name, grammar, encoded)
-            result["doc"] = _file_doc(tree.root_node, grammar)
+            result["doc"] = _file_doc(root, grammar)
         return result
     except Exception as e:  # pragma: no cover — grammar/ABI failures only
         logger.debug(f"complexity: parse failed for '{ext}' file: {e}")
@@ -1046,7 +1015,7 @@ def file_complexity(source: str, path: str, with_symbols: bool = False) -> dict[
 
     Returns `{loc, complexity, functions, complexity_source}` where
     `complexity_source` is either `"cyclomatic"` (measured) or
-    `"size_fallback"` (no parser for this language, or the file was too large).
+    `"size_fallback"` (no parser for this language, or the file was too large or too slow to parse).
     On a fallback, `complexity` and `functions` are None rather than a guess, so
     a consumer can render them as "unknown" instead of silently mixing units
     into a complexity scale.

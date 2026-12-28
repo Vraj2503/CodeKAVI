@@ -6,6 +6,7 @@
  * Ported from the mockup's panels (docs/mockups/tour-iso-v2.html); copy follows it.
  */
 
+import { TwinOrbit } from "@/components/twin-orbit";
 import {
   AlertTriangle,
   BookOpen,
@@ -180,7 +181,7 @@ function ProseState({ ctx, what }: { ctx: TourCtx; what: string }) {
   }
   return (
     <div className="writing" role="status">
-      <span className="spin" aria-hidden="true" />
+      <TwinOrbit className="size-[12px]" aria-hidden="true" />
       <span>
         Writing {what} from the code. The first time takes a few minutes; the map, the files and the questions work
         meanwhile.
@@ -190,6 +191,29 @@ function ProseState({ ctx, what }: { ctx: TourCtx; what: string }) {
 }
 
 /* ── Home ──────────────────────────────────────────────────────────── */
+
+const tourSentences = new Intl.Segmenter("en", { granularity: "sentence" });
+
+function TourProse({ text }: { text: string }) {
+  if (!text.trim()) return null;
+  // Preserve sentence offsets while keeping inline code together.
+  const masked = text.replace(/`[^`\n]+`/g, (code) => "x".repeat(code.length));
+  const paragraphs: string[] = [];
+  let start = 0;
+  for (const { index } of tourSentences.segment(masked)) {
+    if (index - start < 150 || text.length - index < 55) continue;
+    paragraphs.push(text.slice(start, index).trim());
+    start = index;
+  }
+  paragraphs.push(text.slice(start).trim());
+  return (
+    <div className="tour-prose">
+      {paragraphs.map((paragraph, index) => (
+        <p className="lede" key={index}><RichText text={paragraph} /></p>
+      ))}
+    </div>
+  );
+}
 
 export function HomePanel({ ctx }: { ctx: TourCtx }) {
   const { model, progress, recall } = ctx;
@@ -227,9 +251,7 @@ export function HomePanel({ ctx }: { ctx: TourCtx }) {
         </span>
         <h1>Get to know <span>{model.repo.name}</span></h1>
         {model.intro ? (
-          <p className="lede">
-            <RichText text={model.intro} />
-          </p>
+          <TourProse text={model.intro} />
         ) : (
           <p className="lede">
             {fmt(model.repo.shown)} source files in {plural(stages, "stage")}
@@ -435,7 +457,7 @@ export function LearnPanel({ ctx }: { ctx: TourCtx }) {
         />
       }
     >
-      <header className="tour-lesson-intro">
+      <header className="tour-lesson-intro" style={n ? tone(n.cat ? `viz-cat-${n.cat}` : "viz-ink-dim") : undefined}>
         <div className="stephead">
           <span className="eyebrow">
             {ch?.title ?? "Learn"} · Stop {v.step + 1} of {model.stops.length}
@@ -444,7 +466,7 @@ export function LearnPanel({ ctx }: { ctx: TourCtx }) {
         </div>
         <h2>{label}</h2>
         {t ? (
-          <p className="lede"><RichText text={t.lede} /></p>
+          <TourProse text={t.lede} />
         ) : (
           <>
             <ProseState ctx={ctx} what="this stop" />
@@ -1362,7 +1384,7 @@ export function StatePanel({ ctx }: { ctx: TourCtx }) {
         <StateBox icon={<Search aria-hidden="true" />} title="Searching the code">
           <p className="muted">Finding the files closest to your question, then the route data takes through them.</p>
           <div className="writing" role="status">
-            <span className="spin" aria-hidden="true" />
+            <TwinOrbit className="size-[12px]" aria-hidden="true" />
             <span>Usually a few seconds.</span>
           </div>
         </StateBox>

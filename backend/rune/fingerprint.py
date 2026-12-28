@@ -1,11 +1,10 @@
 import ast
+import contextlib
 import hashlib
 import json
 import os
-import subprocess
 import sys
 from dataclasses import asdict, dataclass, field
-from enum import StrEnum
 from typing import Any
 
 # A platform check rather than try/except ImportError: mypy follows sys.platform,
@@ -17,15 +16,12 @@ else:  # pragma: no cover - fcntl is POSIX-only
 
 import tree_sitter_javascript as tsjs
 import tree_sitter_typescript as tsts
-from tree_sitter import Language, Parser
+from tree_sitter import Language
 
+from rune.analyzer import _js_import
+from rune.config import EXTENSION_LANGUAGE_MAP, FILENAME_LANGUAGE_MAP
+from rune.parse_limit import one_repo, read_tree
 from rune.pipeline_models import FileEntry
-
-try:
-    from rune.config import EXTENSION_LANGUAGE_MAP, FILENAME_LANGUAGE_MAP
-except ModuleNotFoundError:  # pragma: no cover - flat-layout fallback
-    from config import EXTENSION_LANGUAGE_MAP, FILENAME_LANGUAGE_MAP  # type: ignore[no-redef]
-
 
 # ─────────────────────────────────────────────
 # Tree-sitter languages & structural queries (immutable, thread-safe)
@@ -76,8 +72,9 @@ _STRUCTURE_QUERY_STR_TS = """
     (lexical_declaration
         (variable_declarator name: (identifier) @var_name))
 """
-_JS_STRUCTURE_QUERY = _JS_LANGUAGE.query(_STRUCTURE_QUERY_STR)
-_TS_STRUCTURE_QUERY = _TS_LANGUAGE.query(_STRUCTURE_QUERY_STR_TS)
+
+# One file per analysis: what the next analysis of the repo compares with.
+_FINGERPRINT_DIR = os.path.join(os.path.dirname(os.path.dirname(__file__)), ".rune-fingerprints")
 
 # Predefined language identifier for "single file is JS by default".
 _LANG_BY_EXT = {
@@ -88,13 +85,6 @@ _LANG_BY_EXT = {
     ".mjs": "js",
     ".cjs": "js",
 }
-
-
-class ChangeClassification(StrEnum):
-    SKIP = "SKIP"
-    PARTIAL_UPDATE = "PARTIAL_UPDATE"
-    ARCHITECTURE_UPDATE = "ARCHITECTURE_UPDATE"
-    FULL_UPDATE = "FULL_UPDATE"
 
 
 @dataclass
@@ -126,7 +116,6 @@ class FileFingerprint:
     imports_hash: str = ""
     exports_hash: str = ""
     structure_hash: str = ""
-    change_type: str = "NONE"  # NONE / COSMETIC / STRUCTURAL
     parse_error: bool = False
     functions: list[FunctionFingerprint] = field(default_factory=list)
     classes: list[ClassFingerprint] = field(default_factory=list)
@@ -183,8 +172,7 @@ def compute_structure_signature(rel_path: str, abs_path: str, source: str | None
     Returns an empty-string dict if the file can't be parsed; callers should
     treat that as "no signature" rather than as a structural mismatch.
 
-    Python files use ast.parse(); JS/TS files use tree-sitter with a
-    per-call Parser() (Pair with analyzer.py's per-call parser rule).
+    Python files use ast.parse(); JS/TS files use tree-sitter.
     """
     ext = os.path.splitext(rel_path)[1].lower()
     language_name = FILENAME_LANGUAGE_MAP.get(os.path.basename(rel_path)) or EXTENSION_LANGUAGE_MAP.get(ext, "Unknown")
@@ -204,8 +192,7 @@ def compute_structure_signature(rel_path: str, abs_path: str, source: str | None
     if js_ts_lang is not None:
         return _js_ts_structure_signature(source, js_ts_lang)
 
-    # Other languages have no signature support yet → caller treats as
-    # structural to be safe.
+    # Other languages have no signature support yet.
     return {"imports_hash": "", "exports_hash": "", "structure_hash": "", "parse_error": True}
 
 
@@ -213,7 +200,7 @@ def _python_structure_signature(source: str) -> dict:
     """Use the AST to extract Python structure — function/class/method names."""
     try:
         tree = ast.parse(source)
-    except SyntaxError:
+    except (SyntaxError, RecursionError, MemoryError):  # the last two: thousands of chained calls or terms
         return {"imports_hash": "", "exports_hash": "", "structure_hash": "", "parse_error": True}
 
     imports: list[str] = []
@@ -308,41 +295,16 @@ def _python_structure_signature(source: str) -> dict:
 
 
 def _js_ts_structure_signature(source: str, lang: str) -> dict:
-    """
-    Use tree-sitter to capture import paths, export names, and declaration
-    names. A fresh Parser is used per call — see analyzer.py for why this
-    matters under concurrency.
-    """
-    language = _TS_LANGUAGE if lang == "ts" else _JS_LANGUAGE
-    query = _TS_STRUCTURE_QUERY if lang == "ts" else _JS_STRUCTURE_QUERY
-
-    parser = Parser(language)
-
-    source_bytes = source.encode("utf-8", errors="ignore")
-    try:
-        tree = parser.parse(source_bytes)
-    except Exception:
+    """Use tree-sitter to capture import paths, export names, and declaration names."""
+    language, query = (_TS_LANGUAGE, _STRUCTURE_QUERY_STR_TS) if lang == "ts" else (_JS_LANGUAGE, _STRUCTURE_QUERY_STR)
+    read = read_tree(language, query, source.encode("utf-8", errors="ignore"))
+    if read is None:
         return {"imports_hash": "", "exports_hash": "", "structure_hash": "", "parse_error": True}
-
-    captures = query.captures(tree.root_node)
 
     imports: list[str] = []
     exports: list[str] = []
     declarations: list[str] = []
     raw_imports: list[dict] = []
-
-    def _each(pairs: list[tuple[Any, str]] | dict[str, list[Any]]):
-        """Yield (node, capture_name) for either binding shape.
-
-        tree-sitter 0.23+ returns {capture_name: [nodes]}; older bindings a
-        flat list of (node, name) tuples.
-        """
-        if isinstance(pairs, dict):
-            for name, nodes in pairs.items():
-                for node in nodes:
-                    yield node, name
-        else:
-            yield from pairs
 
     enriched_imports: list[ImportFingerprint] = []
     enriched_functions: list[FunctionFingerprint] = []
@@ -352,11 +314,11 @@ def _js_ts_structure_signature(source: str, lang: str) -> dict:
     class_methods: dict[str, list[str]] = {}
     current_class = None
 
-    for node, name in _each(captures):
-        text = node.text.decode("utf-8", errors="ignore")
+    for name, node in ((name, node) for name, nodes in read[1].items() for node in nodes):
+        text = (node.text or b"").decode("utf-8", errors="ignore")
         if name == "import_path" or name == "export_from_path":
             imports.append(text)
-            raw_imports.append({"raw": text, "line": node.start_point[0] + 1})
+            raw_imports.append(_js_import(node))
             enriched_imports.append(ImportFingerprint(source=text, specifiers=[]))
         elif name == "export_name":
             exports.append(text)
@@ -406,8 +368,7 @@ def _js_ts_structure_signature(source: str, lang: str) -> dict:
 
 def load_fingerprints(repo_id: str) -> dict[str, FileFingerprint]:
     """Load cached fingerprints from disk."""
-    cache_dir = os.path.join(os.path.dirname(os.path.dirname(__file__)), ".rune-fingerprints")
-    cache_path = os.path.join(cache_dir, f"{repo_id}.json")
+    cache_path = os.path.join(_FINGERPRINT_DIR, f"{repo_id}.json")
     if not os.path.exists(cache_path):
         return {}
 
@@ -416,6 +377,7 @@ def load_fingerprints(repo_id: str) -> dict[str, FileFingerprint]:
             data = json.load(f)
             result: dict[str, FileFingerprint] = {}
             for k, v in data.items():
+                v.pop("change_type", None)  # files saved before 2026-12-26 have it
                 if "functions" in v:
                     v["functions"] = [FunctionFingerprint(**f) if isinstance(f, dict) else f for f in v["functions"]]
                 if "classes" in v:
@@ -429,14 +391,6 @@ def load_fingerprints(repo_id: str) -> dict[str, FileFingerprint]:
         # newer *_hash fields. Re-hydrate only known fields to stay
         # forward-compatible.
         return {}
-
-
-def _get_git_commit(repo_root: str) -> str:
-    try:
-        res = subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo_root, capture_output=True, text=True, check=True)
-        return res.stdout.strip()
-    except Exception:
-        return ""
 
 
 def _atomic_write_json(path: str, data: Any) -> None:
@@ -462,42 +416,27 @@ def _atomic_write_json(path: str, data: Any) -> None:
     os.replace(tmp_path, path)
 
 
-def save_fingerprints(repo_id: str, repo_root: str, fingerprints: dict[str, FileFingerprint]) -> None:
-    """Save fingerprints and current commit hash to disk."""
-    cache_dir = os.path.join(os.path.dirname(os.path.dirname(__file__)), ".rune-fingerprints")
-    os.makedirs(cache_dir, exist_ok=True)
-    cache_path = os.path.join(cache_dir, f"{repo_id}.json")
-    commit_path = os.path.join(cache_dir, f"{repo_id}.commit")
+def save_fingerprints(repo_id: str, fingerprints: dict[str, FileFingerprint]) -> None:
+    """Save fingerprints to disk."""
+    os.makedirs(_FINGERPRINT_DIR, exist_ok=True)
+    cache_path = os.path.join(_FINGERPRINT_DIR, f"{repo_id}.json")
+    with contextlib.suppress(OSError):
+        _atomic_write_json(cache_path, {k: asdict(v) for k, v in fingerprints.items()})
 
-    try:
-        data = {k: asdict(v) for k, v in fingerprints.items()}
-        _atomic_write_json(cache_path, data)
 
-        commit = _get_git_commit(repo_root)
-        if commit:
-            commit_tmp_path = f"{commit_path}.tmp"
-            with open(commit_tmp_path, "w", encoding="utf-8") as f:
-                if fcntl is not None:
-                    fcntl.flock(f.fileno(), fcntl.LOCK_EX)
-                try:
-                    f.write(commit)
-                    f.flush()
-                    os.fsync(f.fileno())
-                finally:
-                    if fcntl is not None:
-                        fcntl.flock(f.fileno(), fcntl.LOCK_UN)
-            os.replace(commit_tmp_path, commit_path)
-    except OSError:
-        pass
+def delete_fingerprints(repo_id: str) -> None:
+    """Remove an analysis's fingerprints, with the analysis."""
+    for extension in (".json", ".commit"):  # analyses before 2026-12-26 also wrote a .commit
+        with contextlib.suppress(OSError):
+            os.remove(os.path.join(_FINGERPRINT_DIR, repo_id + extension))
 
 
 def change_map(previous: dict[str, FileFingerprint], current: dict[str, FileFingerprint]) -> dict[str, str]:
     """What changed between two analyses' fingerprints: path -> NONE, COSMETIC, STRUCTURAL, ADDED or DELETED.
 
-    The same rules as compare_and_classify_repo: identical bytes are NONE; a new body with the same
-    imports, exports and structure is COSMETIC, as is any edit to a file neither side could parse;
-    the rest is STRUCTURAL. A file that's new since ``previous`` is ADDED (the pipeline itself
-    treats it as STRUCTURAL; the tour's Changes list names it as new).
+    Identical bytes are NONE; a new body with the same imports, exports and structure is COSMETIC,
+    as is any edit to a file neither side could parse; the rest is STRUCTURAL. A file that's new
+    since ``previous`` is ADDED.
     """
     out: dict[str, str] = {}
     for path, fp in current.items():
@@ -517,111 +456,32 @@ def change_map(previous: dict[str, FileFingerprint], current: dict[str, FileFing
     return out
 
 
-def compare_and_classify_repo(
-    repo_id: str,
+@one_repo()
+def fingerprint_repo(
     repo_root: str,
-    current_files: list[FileEntry],
+    files: list[FileEntry],
     content_cache: dict[str, str] | None = None,
-    executor_type: str | None = None,
-    *,
-    cached: dict[str, FileFingerprint] | None = None,
-) -> tuple[dict[str, FileFingerprint], set[str], ChangeClassification]:
+    earlier: dict[str, FileFingerprint] | None = None,
+) -> dict[str, FileFingerprint]:
     """
-    Compute fingerprints for current_files, compare with cached, and classify.
+    Every file's fingerprint, by path. Also leaves each JS/TS file's imports on its
+    FileEntry, so the analyzer doesn't parse the file a second time.
 
-    Classification rules:
-      - NONE       — content_hash is identical (file is byte-equivalent in sampled view)
-      - COSMETIC   — content differs but imports/exports/structure hashes match
-                     (re-indenting, comment changes, internal-body rewrites)
-      - STRUCTURAL — anything else (new/changed imports, new functions, deleted
-                     classes, added exports). Forces a full re-analysis.
-
-    Returns:
-      - dict of updated FileFingerprints
-      - set of paths that were fingerprinted before but aren't in
-        current_files anymore (deleted since the last analysis)
-      - ChangeClassification indicating the extent of the update required
-
-    ``cached``: the fingerprints to compare with, when the caller loaded them already.
+    ``earlier``: the previous analysis's fingerprints. A file with the same bytes keeps
+    the one it had.
     """
-    if cached is None:
-        cached = load_fingerprints(repo_id)
-    updated: dict[str, FileFingerprint] = {}
-    structural_count = 0
-    total_files = len(current_files)
+    out: dict[str, FileFingerprint] = {}
+    for f_info in files:
+        abs_path = os.path.join(repo_root, f_info.path)
+        content = content_cache.get(f_info.path) if content_cache else None
+        content_hash = compute_file_hash(abs_path, content=content)
 
-    for f_info in current_files:
-        rel_path = f_info.path
-        abs_path = os.path.join(repo_root, rel_path)
-        content = content_cache.get(rel_path) if content_cache else None
+        prev = earlier.get(f_info.path) if earlier else None
+        if prev is not None and prev.content_hash == content_hash:
+            out[f_info.path] = prev
+            continue
 
-        current_hash = compute_file_hash(abs_path, content=content)
-
-        if rel_path in cached:
-            prev = cached[rel_path]
-            if prev.content_hash == current_hash:
-                change_type = "NONE"
-                sig: dict[str, Any] = {
-                    "imports_hash": prev.imports_hash,
-                    "exports_hash": prev.exports_hash,
-                    "structure_hash": prev.structure_hash,
-                    "parse_error": getattr(prev, "parse_error", False),
-                }
-            else:
-                sig = compute_structure_signature(rel_path, abs_path, source=content)
-
-                is_unsupported_or_error = sig.get("parse_error", False) and (
-                    getattr(prev, "parse_error", False) or (prev.imports_hash == "" and prev.structure_hash == "")
-                )
-
-                if "raw_imports" in sig:
-                    f_info.raw_imports = sig["raw_imports"]
-
-                if is_unsupported_or_error:
-                    change_type = "COSMETIC"
-                elif (
-                    prev.imports_hash == sig["imports_hash"]
-                    and prev.exports_hash == sig["exports_hash"]
-                    and prev.structure_hash == sig["structure_hash"]
-                    and prev.imports_hash != ""
-                    and prev.structure_hash != ""
-                ):
-                    # Quick content change but the structural fingerprint is identical
-                    # → safe to call COSMETIC and skip re-analysis.
-                    change_type = "COSMETIC"
-                else:
-                    change_type = "STRUCTURAL"
-                    structural_count += 1
-        else:
-            sig = compute_structure_signature(rel_path, abs_path, source=content)
-            change_type = "STRUCTURAL"
-            structural_count += 1
-
-            if "raw_imports" in sig:
-                f_info.raw_imports = sig["raw_imports"]
-
-        updated[rel_path] = FileFingerprint(
-            path=rel_path,
-            content_hash=current_hash,
-            imports_hash=sig["imports_hash"],
-            exports_hash=sig["exports_hash"],
-            structure_hash=sig["structure_hash"],
-            change_type=change_type,
-            parse_error=sig.get("parse_error", False),
-            functions=sig.get("functions", []),
-            classes=sig.get("classes", []),
-            imports=sig.get("imports", []),
-        )
-
-    # Determine ChangeClassification
-    if structural_count == 0:
-        classification = ChangeClassification.SKIP
-    elif structural_count >= 30 or (total_files > 0 and structural_count / total_files > 0.5):
-        classification = ChangeClassification.FULL_UPDATE
-    elif structural_count >= 10:
-        classification = ChangeClassification.ARCHITECTURE_UPDATE
-    else:
-        classification = ChangeClassification.PARTIAL_UPDATE
-
-    deleted_paths = set(cached) - set(updated)
-    return updated, deleted_paths, classification
+        sig = compute_structure_signature(f_info.path, abs_path, source=content)
+        f_info.raw_imports = sig.pop("raw_imports", None)
+        out[f_info.path] = FileFingerprint(path=f_info.path, content_hash=content_hash, **sig)
+    return out

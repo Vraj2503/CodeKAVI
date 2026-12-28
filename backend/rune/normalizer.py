@@ -6,8 +6,8 @@ LLM responses vary wildly in terminology: one says "func", another says
 trusts whatever string the LLM emits for `type` fields. This module:
 
   1. Defines canonical alias maps (NODE_TYPE_ALIASES, EDGE_TYPE_ALIASES,
-     ROLE_ALIASES, COMPLEXITY_ALIASES) that resolve LLM-flavored strings
-     to the canonical set the frontend renders in `DependencyGraph.tsx`.
+     COMPLEXITY_ALIASES) that resolve LLM-flavored strings to the canonical
+     set the frontend renders in `DependencyGraph.tsx`.
   2. Exposes plain normalizer functions for each alias class.
   3. Provides `validate_section(raw)` — a 4-tier pipeline:
        Tier 1 (Sanitize) — replace None / strip whitespace
@@ -120,37 +120,6 @@ EDGE_TYPE_ALIASES: dict[str, str] = {
 }
 
 
-# File-profile role aliases (used by classify_files output and orchestrator
-# prompt rendering). Targets match values produced by the classifier.
-ROLE_ALIASES: dict[str, str] = {
-    "orchestrator": "orchestrator",
-    "coordinator": "orchestrator",
-    "controller": "orchestrator",
-    "router": "orchestrator",
-    "service": "service_layer",
-    "service_layer": "service_layer",
-    "utility": "utility",
-    "util": "utility",
-    "helper": "utility",
-    "repository": "repository",
-    "repo": "repository",
-    "data_access": "repository",
-    "middleware": "middleware",
-    "config": "config",
-    "test": "test",
-    "type_definition": "type_definition",
-    "documentation": "documentation",
-    "leaf": "leaf",
-    "build": "build",
-    "barrel": "barrel",
-    "data": "data",
-    "shared_utility": "shared_utility",
-    "internal_helper": "internal_helper",
-    "entry_point": "entry_point",
-    "core_module": "core_module",
-}
-
-
 # Complexity aliases → int score.
 # Resolution order in `normalize_complexity()`:
 #   1. exact key match in this table (case-insensitive)
@@ -181,7 +150,6 @@ COMPLEXITY_ALIASES: dict[str, int] = {
 # Default fallback for all normalizers when no alias matches.
 DEFAULT_NODE_TYPE = "other"
 DEFAULT_EDGE_TYPE = "imports"
-DEFAULT_ROLE = "unknown"
 DEFAULT_COMPLEXITY = 3
 
 
@@ -212,14 +180,6 @@ def normalize_edge_type(raw: Any) -> str:
         return DEFAULT_EDGE_TYPE
     key = raw.strip().lower()
     return EDGE_TYPE_ALIASES.get(key, DEFAULT_EDGE_TYPE)
-
-
-def normalize_role(raw: Any) -> str:
-    """Return canonical file role string. Falls back to 'unknown'."""
-    if not isinstance(raw, str):
-        return DEFAULT_ROLE
-    key = raw.strip().lower().replace("-", "_").replace(" ", "_")
-    return ROLE_ALIASES.get(key, DEFAULT_ROLE)
 
 
 def normalize_complexity(raw: Any) -> int:

@@ -3,10 +3,8 @@ graph.py — Dependency graph transformations and export formats.
 
 Converts raw dependency data from analyzer.py into:
   1. Visualization-ready JSON (nodes + edges) for D3 / Cytoscape / frontend
-  2. DOT format for Graphviz rendering
-  3. Mermaid diagram syntax
-  4. Module/package-level grouping (collapse file→file into dir→dir)
-  5. Circular dependency detection (DFS-based cycle finding)
+  2. Module/package-level grouping (collapse file→file into dir→dir)
+  3. Circular dependency detection (DFS-based cycle finding)
 """
 
 import logging
@@ -223,198 +221,7 @@ def _node_size(in_deg: int, out_deg: int) -> str:
 
 
 # ─────────────────────────────────────────────
-# 2. DOT format export (Graphviz)
-# ─────────────────────────────────────────────
-
-_ROLE_COLORS = {
-    "entry_point": "#34d399",  # green
-    "orchestrator": "#fbbf24",  # amber
-    "core_module": "#a78bfa",  # violet
-    "shared_utility": "#06b6d4",  # cyan
-    "internal_helper": "#8b95a5",  # gray
-    "router": "#f472b6",  # pink
-    "config": "#fb923c",  # orange
-    "test": "#94a3b8",  # slate
-    "type_definition": "#818cf8",  # indigo
-    "leaf": "#64748b",  # dim gray
-    "documentation": "#a1a1aa",  # zinc
-    "build": "#78716c",  # stone
-    "barrel": "#7dd3fc",  # light blue
-    "data": "#d4d4d8",  # light gray
-}
-
-
-def export_dot(graph_json: dict, title: str = "Rune Dependency Graph") -> str:
-    """
-    Convert graph JSON to Graphviz DOT format.
-
-    Args:
-        graph_json: Output from export_graph_json().
-        title:      Graph title.
-
-    Returns:
-        DOT format string.
-    """
-    lines = [
-        f'digraph "{_dot_escape(title)}" {{',
-        "    rankdir=LR;",
-        '    bgcolor="transparent";',
-        '    node [shape=box, style="rounded,filled", fontname="Inter", fontsize=10];',
-        '    edge [color="#555555", arrowsize=0.7];',
-        "",
-    ]
-
-    # Group nodes by directory using subgraphs
-    groups: dict[str, list] = defaultdict(list)
-    for node in graph_json["nodes"]:
-        groups[node["group"]].append(node)
-
-    for group_name, group_nodes in sorted(groups.items()):
-        cluster_name = _dot_escape(group_name).replace(".", "_").replace("/", "_")
-        lines.append(f"    subgraph cluster_{cluster_name} {{")
-        lines.append(f'        label="{_dot_escape(group_name)}";')
-        lines.append('        style="rounded,dashed";')
-        lines.append('        color="#444444";')
-        lines.append('        fontname="Inter";')
-        lines.append("        fontsize=11;")
-        lines.append('        fontcolor="#888888";')
-        lines.append("")
-
-        for node in group_nodes:
-            color = _ROLE_COLORS.get(node["role"], "#64748b")
-            lines.append(
-                f'        "{_dot_escape(node["id"])}" '
-                f'[label="{_dot_escape(node["label"])}", '
-                f'fillcolor="{color}", fontcolor="white", '
-                f'tooltip="{_dot_escape(node["role_label"])}"];'
-            )
-        lines.append("    }")
-        lines.append("")
-
-    # Edges
-    for edge in graph_json["edges"]:
-        lines.append(f'    "{_dot_escape(edge["source"])}" -> "{_dot_escape(edge["target"])}";')
-
-    lines.append("}")
-    return "\n".join(lines)
-
-
-def _dot_escape(s: str) -> str:
-    """Escape special characters for DOT format."""
-    # L-11: backslashes must be escaped BEFORE quotes. Escaping in the
-    # original quote-then-backslash order takes a literal `"` and turns it
-    # into `\"` — an escaped backslash followed by a live, unescaped quote —
-    # producing malformed/injectable DOT output.
-    return s.replace("\\", "\\\\").replace('"', '\\"')
-
-
-# ─────────────────────────────────────────────
-# 3. Mermaid diagram export
-# ─────────────────────────────────────────────
-
-_MERMAID_ROLE_STYLES = {
-    "entry_point": "fill:#34d399,stroke:#059669,color:#000",
-    "orchestrator": "fill:#fbbf24,stroke:#d97706,color:#000",
-    "core_module": "fill:#a78bfa,stroke:#7c3aed,color:#fff",
-    "shared_utility": "fill:#06b6d4,stroke:#0891b2,color:#fff",
-    "internal_helper": "fill:#8b95a5,stroke:#64748b,color:#fff",
-    "router": "fill:#f472b6,stroke:#db2777,color:#000",
-    "config": "fill:#fb923c,stroke:#ea580c,color:#000",
-    "test": "fill:#94a3b8,stroke:#64748b,color:#000",
-    "type_definition": "fill:#818cf8,stroke:#6366f1,color:#fff",
-    "leaf": "fill:#64748b,stroke:#475569,color:#fff",
-}
-
-
-def export_mermaid(
-    graph_json: dict,
-    direction: str = "LR",
-    max_nodes: int = 50,
-) -> str:
-    """
-    Convert graph JSON to Mermaid flowchart syntax.
-
-    Args:
-        graph_json: Output from export_graph_json().
-        direction:  Diagram direction (LR, TB, RL, BT).
-        max_nodes:  Maximum nodes to include (most important first).
-
-    Returns:
-        Mermaid flowchart string.
-    """
-    nodes = graph_json["nodes"]
-    edges = graph_json["edges"]
-
-    # If too many nodes, keep only the most important
-    if len(nodes) > max_nodes:
-        nodes = sorted(nodes, key=lambda n: n["importance"], reverse=True)[:max_nodes]
-        included_ids = {n["id"] for n in nodes}
-        edges = [e for e in edges if e["source"] in included_ids and e["target"] in included_ids]
-
-    lines = [f"flowchart {direction}"]
-
-    # Group by directory using subgraphs
-    groups: dict[str, list] = defaultdict(list)
-    for node in nodes:
-        groups[node["group"]].append(node)
-
-    node_alias_map = {}
-    alias_counter = 0
-
-    for group_name, group_nodes in sorted(groups.items()):
-        safe_group = _mermaid_safe_id(group_name)
-        lines.append(f'    subgraph {safe_group}["{group_name}"]')
-
-        for node in group_nodes:
-            alias = f"n{alias_counter}"
-            alias_counter += 1
-            node_alias_map[node["id"]] = alias
-
-            label = node["label"]
-            # Use different shapes based on role
-            if node["role"] == "entry_point":
-                lines.append(f'        {alias}(["{label}"])')
-            elif node["role"] in ("core_module", "shared_utility"):
-                lines.append(f'        {alias}[["{label}"]]')
-            elif node["role"] == "config":
-                config_label = "{" + label + "}"
-                lines.append(f'        {alias}["{config_label}"]')
-            else:
-                lines.append(f'        {alias}["{label}"]')
-
-        lines.append("    end")
-
-    # Edges
-    for edge in edges:
-        src = node_alias_map.get(edge["source"])
-        tgt = node_alias_map.get(edge["target"])
-        if src and tgt:
-            lines.append(f"    {src} --> {tgt}")
-
-    # Style classes
-    lines.append("")
-    role_to_aliases: dict[str, list[str]] = defaultdict(list)
-    for node in nodes:
-        node_alias = node_alias_map.get(node["id"])
-        if node_alias:
-            role_to_aliases[node["role"]].append(node_alias)
-
-    for role, style in _MERMAID_ROLE_STYLES.items():
-        aliases = role_to_aliases.get(role, [])
-        if aliases:
-            for alias in aliases:
-                lines.append(f"    style {alias} {style}")
-
-    return "\n".join(lines)
-
-
-def _mermaid_safe_id(s: str) -> str:
-    """Create a Mermaid-safe identifier."""
-    return "".join(c if c.isalnum() or c == "_" else "_" for c in s)
-
-
-# ─────────────────────────────────────────────
-# 4. Module/package-level grouping
+# 2. Module/package-level grouping
 # ─────────────────────────────────────────────
 
 
@@ -474,23 +281,17 @@ def choose_modules(
     return {path: module for module, files in groups.items() for path in files}
 
 
-def build_module_graph(
-    dep_data: dict,
-    file_profiles: list[dict] | None = None,
-    depth: int | None = None,
-) -> dict:
+def build_module_graph(dep_data: dict, file_profiles: list[dict] | None = None) -> dict:
     """
     Collapse file-level dependencies into directory/module-level dependencies.
 
     Instead of seeing hundreds of file→file edges, this shows which
-    top-level directories depend on each other.
+    directories depend on each other, each as deep as the repo needs
+    (`choose_modules`, T32).
 
     Args:
         dep_data:       Output from analyze_dependencies().
         file_profiles:  Optional output from classify_files() for enrichment.
-        depth:          A fixed directory depth for grouping (1 = top-level
-                        dirs, ...). None, the default: as deep as the repo
-                        needs, per folder (`choose_modules`, T32).
 
     Returns:
         dict with:
@@ -498,7 +299,6 @@ def build_module_graph(
           - connections: list of { source, target, weight, files }
           - internal_edges: dict[module] -> edge count within module
           - graph_json: { nodes, edges } ready for visualization
-          - mermaid: Mermaid syntax string
     """
     edges = dep_data.get("edges", [])
 
@@ -519,10 +319,7 @@ def build_module_graph(
         for p in file_profiles:
             all_files.add(p["path"])
 
-    if depth is None:
-        file_to_module = choose_modules(sorted(all_files))
-    else:
-        file_to_module = {fpath: _get_module_name(fpath, depth) for fpath in all_files}
+    file_to_module = choose_modules(sorted(all_files))
     for fpath, module_name in file_to_module.items():
         module_files[module_name].add(fpath)
 
@@ -611,57 +408,17 @@ def build_module_graph(
 
     mod_edges = [{"source": c["source"], "target": c["target"], "weight": c["weight"]} for c in connections]
 
-    # Build Mermaid diagram for module view
-    mermaid_lines = ["flowchart LR"]
-    mod_alias_map = {}
-    for i, mod in enumerate(modules):
-        alias = f"m{i}"
-        mod_alias_map[mod["name"]] = alias
-        label = f"{mod['name']} ({mod['file_count']} files)"
-        mermaid_lines.append(f'    {alias}["{label}"]')
-
-    for conn in connections:
-        src = mod_alias_map.get(conn["source"])
-        tgt = mod_alias_map.get(conn["target"])
-        if src and tgt:
-            if conn["weight"] > 1:
-                weight = conn["weight"]
-                mermaid_lines.append(f'    {src} -- "{weight}" --> {tgt}')
-            else:
-                mermaid_lines.append(f"    {src} --> {tgt}")
-
     return {
         "modules": modules,
         "connections": connections,
         # How the files were grouped, so a reader can tell a module's depth isn't fixed.
-        "grouping": (
-            {"depth": depth}
-            if depth is not None
-            else {"strategy": "split_largest", "max_share": MODULE_MAX_SHARE, "max_modules": MODULE_MAX_COUNT}
-        ),
+        "grouping": {"strategy": "split_largest", "max_share": MODULE_MAX_SHARE, "max_modules": MODULE_MAX_COUNT},
         "internal_edges": dict(internal_edges),
         "graph_json": {
             "nodes": mod_nodes,
             "edges": mod_edges,
         },
-        "mermaid": "\n".join(mermaid_lines),
     }
-
-
-def _get_module_name(filepath: str, depth: int) -> str:
-    """
-    Get the module/directory name for a file at the given depth.
-
-    depth=1: 'src/utils/helper.py' → 'src'
-    depth=2: 'src/utils/helper.py' → 'src/utils'
-    """
-    parts = filepath.split("/")
-    if len(parts) <= depth:
-        # File is at root or shallower than requested depth
-        if len(parts) == 1:
-            return "(root)"
-        return "/".join(parts[:-1])
-    return "/".join(parts[:depth])
 
 
 def _common_dir_label(files: list[str]) -> str | None:
@@ -676,7 +433,7 @@ def _common_dir_label(files: list[str]) -> str | None:
 
 
 # ─────────────────────────────────────────────
-# 4b. Semantic architecture graph (grouped by role, not directory)
+# 2b. Semantic architecture graph (grouped by role, not directory)
 # ─────────────────────────────────────────────
 
 # Maps classifier roles to architecture swim-lane layer names. Must match
@@ -755,12 +512,11 @@ def build_semantic_module_graph(dep_data: dict, file_profiles: list[dict]) -> di
         "connections": connections,
         "internal_edges": dict(internal_edges),
         "graph_json": {"nodes": nodes, "edges": connections},
-        "mermaid": "",
     }
 
 
 # ─────────────────────────────────────────────
-# 5. Topological tiers
+# 3. Topological tiers
 # ─────────────────────────────────────────────
 
 
@@ -782,7 +538,7 @@ def _topological_tiers(node_ids: set[str], edges: list[dict]) -> dict[str, int]:
 
 
 # ─────────────────────────────────────────────
-# 6. Circular dependency detection
+# 4. Circular dependency detection
 # ─────────────────────────────────────────────
 
 

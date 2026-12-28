@@ -3,99 +3,48 @@
 import { useState } from "react";
 import { Loader2 } from "lucide-react";
 import { supabase } from "@/lib/supabase";
-import { cn } from "@/lib/utils";
 
-/**
- * Sign-in.
- *
- * Previously this shipped a full WebGL fragment shader running an unbounded
- * `requestAnimationFrame` loop behind a glass card — a smoke simulation as the
- * backdrop to a single button. The button is the whole screen's job, so it is
- * now the only thing with weight on it.
- */
-export function LoginForm({ next }: { next?: string } = {}) {
-  const [isGoogleLoading, setIsGoogleLoading] = useState(false);
-  const [authError, setAuthError] = useState<string | null>(null);
+type LoginFormProps = {
+  next: string;
+  callbackFailed: boolean;
+};
 
-  const handleGoogleSignIn = async () => {
-    setIsGoogleLoading(true);
-    setAuthError(null);
+export function LoginForm({ next, callbackFailed }: LoginFormProps) {
+  const [pending, setPending] = useState(false);
+  const [failed, setFailed] = useState(callbackFailed);
 
-    // `/auth/callback` already honours `?next=` — this is what finally passes
-    // it, so someone who followed a repo link lands back on that link.
+  async function continueWithGoogle() {
+    setPending(true);
+    setFailed(false);
     const callback = new URL("/auth/callback", window.location.origin);
-    if (next && next !== "/") callback.searchParams.set("next", next);
+    callback.searchParams.set("next", next);
 
-    const { error } = await supabase.auth.signInWithOAuth({
-      provider: "google",
-      options: { redirectTo: callback.toString() },
-    });
-
-    if (error) {
-      setAuthError(error.message);
-      setIsGoogleLoading(false);
+    try {
+      const { error } = await supabase.auth.signInWithOAuth({
+        provider: "google",
+        options: { redirectTo: callback.toString() },
+      });
+      if (!error) return;
+    } catch {
+      // A network failure can reject before Supabase returns an error.
     }
-    // If no error, the browser redirects to Google — leave the button spinning.
-  };
+    setFailed(true);
+    setPending(false);
+  }
 
   return (
-    <div className="w-full max-w-[22rem]">
-      <h1 className="text-2xl font-semibold tracking-[-0.02em]">Sign in</h1>
-      <p className="mt-2 text-[14px] leading-relaxed text-muted-foreground">
-        Analyses are saved to your account so you can pick a repository back up
-        where you left it.
-      </p>
-
-      {authError && (
-        <p
-          role="alert"
-          className="mt-5 rounded-md border border-destructive/25 bg-destructive/8 px-3 py-2 text-[13px] text-destructive"
-        >
-          {authError}
-        </p>
-      )}
-
+    <>
       <button
-        type="button"
-        onClick={handleGoogleSignIn}
-        disabled={isGoogleLoading}
-        className={cn(
-          "press mt-6 flex h-11 w-full items-center justify-center gap-3 rounded-lg",
-          "bg-foreground text-[14px] font-medium text-background shadow-pop",
-          "transition-colors duration-150 ease-out hover:bg-foreground/88",
-          "disabled:opacity-50",
-        )}
+        className="login-google"
+        onClick={continueWithGoogle}
+        disabled={pending}
+        aria-busy={pending}
       >
-        {isGoogleLoading ? (
-          <Loader2 className="h-4 w-4 animate-spin" />
-        ) : (
-          <>
-            <GoogleGlyph />
-            Continue with Google
-          </>
-        )}
+        {pending ? <Loader2 className="animate-spin" aria-hidden /> : <GoogleGlyph />}
+        {pending ? "Opening Google\u2026" : "Continue with Google"}
       </button>
-
-      <div className="mt-8 border-t border-border pt-4">
-        <p className="text-[12px] leading-relaxed text-muted-foreground">
-          By continuing you agree to the{" "}
-          <a
-            href="#"
-            className="text-foreground underline decoration-border underline-offset-2 transition-colors hover:decoration-foreground"
-          >
-            Terms of Service
-          </a>{" "}
-          and{" "}
-          <a
-            href="#"
-            className="text-foreground underline decoration-border underline-offset-2 transition-colors hover:decoration-foreground"
-          >
-            Privacy Policy
-          </a>
-          .
-        </p>
-      </div>
-    </div>
+      {failed && <p role="alert">Google sign-in failed. Please try again.</p>}
+    </>
   );
 }
 

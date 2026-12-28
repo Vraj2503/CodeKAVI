@@ -42,7 +42,7 @@ import {
   swatchFor,
   type SurfaceId,
 } from "@/lib/viz/palettes";
-import { useTheme } from "next-themes";
+import { useResolvedTheme } from "@/components/ui/theme-provider";
 import { DEFAULT_STYLE, STYLES, styleById } from "@/lib/viz/styles";
 import { formatShape } from "@/lib/viz/nnLayout";
 import { toast } from "sonner";
@@ -157,7 +157,7 @@ export function NNEditor({
   const style = styleById(styleId);
   const palette = paletteById(paletteId);
   // Same rule as the read-only view: explicit pick → style → app theme.
-  const { resolvedTheme } = useTheme();
+  const resolvedTheme = useResolvedTheme();
   const surface = resolveSurface(
     style,
     surfaceTouched ? surfaceKey : null,

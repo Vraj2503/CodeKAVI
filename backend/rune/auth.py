@@ -3,6 +3,8 @@ rune.auth — Authentication helpers for Rune.
 Verifies Supabase JWT tokens server-side using PyJWT.
 """
 
+import hmac
+
 import jwt
 from fastapi import Header, HTTPException, status
 
@@ -135,3 +137,10 @@ def try_get_user_id(authorization: str | None) -> str | None:
         return _decode_supabase_token(token)
     except Exception:
         return None
+
+
+def require_metrics_token(authorization: str = Header(default="")) -> None:
+    """/metrics shows traffic and AI spend: only a scraper that sends METRICS_TOKEN may read it."""
+    expected = f"Bearer {settings.metrics_token}"
+    if not settings.metrics_token or not hmac.compare_digest(authorization.encode(), expected.encode()):
+        raise HTTPException(status_code=404)

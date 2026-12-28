@@ -25,7 +25,7 @@ class RateLimitError(RuneError):
 
 
 class CloneError(RuneError):
-    """Exception raised when repository cloning fails."""
+    """Exception raised when repository cloning fails. ``message`` is written for the user; ``detail`` is for the log."""
 
     pass
 

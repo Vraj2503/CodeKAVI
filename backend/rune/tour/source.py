@@ -75,20 +75,25 @@ def clean_path(path: object) -> str | None:
     return norm
 
 
+def on_github(record: dict[str, Any]) -> bool:
+    """False when the record's `github_url` names another host. Records from before it was saved count as GitHub."""
+    url = record.get("github_url")
+    if not isinstance(url, str) or not url:
+        return True
+    try:
+        return (urlsplit(url).hostname or "").lower() in ("github.com", "www.github.com")
+    except ValueError:
+        return False
+
+
 def repo_coordinates(record: dict[str, Any]) -> tuple[str, str, str] | None:
     """(owner, repo, sha) of a GitHub repository at the analyzed commit, or None when it isn't one.
 
     From the record's signature ("owner/repo@sha"); owner and repo fall back to the record's own
-    fields. A record whose `github_url` names another host never reaches GitHub.
+    fields.
     """
-    url = record.get("github_url")
-    if isinstance(url, str) and url:
-        try:
-            host = (urlsplit(url).hostname or "").lower()
-        except ValueError:
-            return None
-        if host not in ("github.com", "www.github.com"):
-            return None
+    if not on_github(record):
+        return None
     signature = record.get("repo_signature")
     prefix, _, sha = signature.rpartition("@") if isinstance(signature, str) else ("", "", "")
     owner, _, repo = prefix.partition("/")

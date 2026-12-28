@@ -575,30 +575,6 @@ def count_route(graph: _Graph, handler: str, limit: int = MAX_ROUTE_COUNT) -> tu
     return taken - errors, errors, False
 
 
-def endpoints_of(target: str, callers: Mapping[str, Iterable[str]], routes_by_handler: Mapping[str, str]) -> set[str]:
-    """Every endpoint whose handler reaches `target` through calls: what stands on it."""
-    seen, todo, found = {target}, [target], set()
-    while todo:
-        f = todo.pop()
-        if f in routes_by_handler:
-            found.add(routes_by_handler[f])
-        for c in callers.get(f, ()):
-            if c not in seen:
-                seen.add(c)
-                todo.append(c)
-    return found
-
-
-def endpoints_for(calls: dict[str, Any], sym: int) -> set[str]:
-    """`endpoints_of` read off a CALLS result, as the tour page reads it: callers from
-    `calls`, endpoints from the symbols that carry `h`."""
-    callers: dict[int, set[int]] = {}
-    for link in calls["calls"]:
-        callers.setdefault(link[1], set()).add(link[0])
-    routes = {i: s["h"] for i, s in enumerate(calls["syms"]) if s.get("h")}
-    return endpoints_of(sym, callers, routes)  # type: ignore[arg-type]
-
-
 def first_line(doc: str | None, limit: int = 160) -> str | None:
     if not doc:
         return None

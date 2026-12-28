@@ -108,7 +108,7 @@ export default function ArchitectureEdge({
               pointerEvents: "all",
               zIndex: 30,
             }}
-            className="nodrag nopan max-w-[180px] truncate rounded-md border border-border/60 bg-background/90 px-2 py-0.5 text-[10px] leading-tight text-muted-foreground shadow-sm backdrop-blur-sm"
+            className="arch-edge-label nodrag nopan max-w-[180px] truncate rounded-md border border-border/60 bg-background/90 px-2 py-0.5 text-[10px] leading-tight text-muted-foreground shadow-sm backdrop-blur-sm"
           >
             {data.label}
           </div>

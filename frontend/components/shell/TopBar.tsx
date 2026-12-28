@@ -8,7 +8,8 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { ExternalLink, PanelRight, PanelRightClose } from "lucide-react";
+import { useEffect, useState, type MouseEventHandler } from "react";
+import { ExternalLink, Maximize, Minimize, Moon, PanelRight, PanelRightClose, Sun } from "lucide-react";
 import { cn } from "@/lib/utils";
 import type { AnalyzeResponse } from "@/lib/api";
 import { Skeleton } from "@/components/ui/Skeleton";
@@ -31,15 +32,18 @@ export function TopBar({
   repoData,
   inspectorOpen,
   onToggleInspector,
+  themeSwitch,
 }: {
   repoData: AnalyzeResponse | null;
   inspectorOpen: boolean;
   onToggleInspector: () => void;
+  themeSwitch?: { view: string; dark: boolean; toggle: MouseEventHandler<HTMLButtonElement> };
 }) {
   const pathname = usePathname();
-  const view =
-    Object.keys(VIEW_TITLES).find((key) => pathname.includes(`/${key}`)) ??
-    "graph";
+  const view = pathname.split("/").at(-1) || "graph";
+  const themeLabel = themeSwitch
+    ? `Switch ${themeSwitch.view} to ${themeSwitch.dark ? "paper" : "dark"} theme`
+    : undefined;
 
   return (
     <header className="flex h-14 flex-1 min-w-0 items-center gap-3 px-4">
@@ -87,10 +91,30 @@ export function TopBar({
                   className="press grid h-8 w-8 place-items-center rounded-full text-muted-foreground transition-colors duration-150 ease-out hover:bg-accent hover:text-foreground"
                 >
                   <ExternalLink size={15} strokeWidth={1.75} />
-                  <span className="sr-only">Open on GitHub</span>
+                  <span className="sr-only">Open repository</span>
                 </Link>
               </TooltipTrigger>
-              <TooltipContent side="bottom">Open on GitHub</TooltipContent>
+              <TooltipContent side="bottom">Open repository</TooltipContent>
+            </Tooltip>
+          )}
+
+          {["visualize", "report", "tour"].includes(view) && (
+            <FullscreenToggle />
+          )}
+
+          {themeSwitch && (
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <button
+                  type="button"
+                  className="wb-theme-toggle grid h-8 w-8 place-items-center rounded-full text-muted-foreground hover:bg-accent hover:text-foreground"
+                  aria-label={themeLabel}
+                  onClick={themeSwitch.toggle}
+                >
+                  {themeSwitch.dark ? <Sun size={16} aria-hidden="true" /> : <Moon size={16} aria-hidden="true" />}
+                </button>
+              </TooltipTrigger>
+              <TooltipContent side="bottom">{themeLabel}</TooltipContent>
             </Tooltip>
           )}
 
@@ -124,6 +148,62 @@ export function TopBar({
         </TooltipProvider>
       </div>
     </header>
+  );
+}
+
+function FullscreenToggle() {
+  const [active, setActive] = useState(false);
+  const label = active ? "Exit fullscreen" : "Enter fullscreen";
+
+  useEffect(() => {
+    const sync = () => setActive(document.fullscreenElement === document.documentElement);
+    const escape = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && !event.defaultPrevented && !document.fullscreenElement) {
+        setActive(false);
+      }
+    };
+    document.addEventListener("fullscreenchange", sync);
+    document.addEventListener("keydown", escape);
+    return () => {
+      document.removeEventListener("fullscreenchange", sync);
+      document.removeEventListener("keydown", escape);
+      if (document.fullscreenElement === document.documentElement) {
+        void document.exitFullscreen().catch(() => {});
+      }
+    };
+  }, []);
+
+  function toggle() {
+    if (active) {
+      if (document.fullscreenElement === document.documentElement) {
+        void document.exitFullscreen().catch(() => setActive(false));
+      } else {
+        setActive(false);
+      }
+      return;
+    }
+    // Keep body portals visible. Use the expanded layout even if native fullscreen is blocked.
+    setActive(true);
+    if (document.fullscreenEnabled) {
+      void document.documentElement.requestFullscreen().catch(() => {});
+    }
+  }
+
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <button
+          type="button"
+          className="wb-fullscreen grid h-8 w-8 place-items-center rounded-full text-muted-foreground hover:bg-accent hover:text-foreground"
+          aria-label={label}
+          aria-pressed={active}
+          onClick={toggle}
+        >
+          {active ? <Minimize size={16} /> : <Maximize size={16} />}
+        </button>
+      </TooltipTrigger>
+      <TooltipContent side="bottom">{label}</TooltipContent>
+    </Tooltip>
   );
 }
 

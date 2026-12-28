@@ -93,19 +93,20 @@ class Settings(BaseSettings):
 
     # T2.3 — graph export & viz caps
     # export_graph_json() caps connected nodes at this many (collapses surplus
-    # into a synthetic __collapsed__ node). Mirror of Mermaid's 50 cap one tier up.
+    # into a synthetic __collapsed__ node).
     graph_max_nodes: int = Field(default=100, validation_alias="GRAPH_MAX_NODES")
     # _auto_viz_dependencies() inside ExplanationOrchestrator caps hardcoded at this many edges.
     viz_max_edges: int = Field(default=100, validation_alias="VIZ_MAX_EDGES")
 
     # Rate Limiting
-    rate_limit_ip_rpm: int = Field(default=60, validation_alias="RATE_LIMIT_IP_RPM")
-    rate_limit_user_rpm: int = Field(default=20, validation_alias="RATE_LIMIT_USER_RPM")
     # Number of trusted reverse proxies in front of the app that append to
     # X-Forwarded-For. The IP this many hops from the end of the chain is the
     # last one written by our own infra; anything left of that is client-supplied
     # and spoofable.
     trusted_proxy_hops: int = Field(default=1, validation_alias="TRUSTED_PROXY_HOPS")
+
+    # The bearer token a Prometheus scraper must send to read /metrics. Empty: nobody can.
+    metrics_token: str = Field(default="", validation_alias="METRICS_TOKEN")
 
     # Daily Quotas
     daily_user_token_quota: int = Field(default=200_000, validation_alias="DAILY_USER_TOKEN_QUOTA")

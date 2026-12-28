@@ -2,7 +2,6 @@
 metrics.py — T4.3 Prometheus metrics & APM basics.
 
 Defines Counters and Histograms for:
-  - LLM call duration (per provider, per task)
   - Total tokens used (per provider, per direction)
   - Total LLM cost (per provider)
   - Analysis pipeline stage duration
@@ -79,17 +78,6 @@ def _ensure(name: str, factory) -> Any:
         return metric
 
 
-def _build_llm_duration() -> Any:
-    from prometheus_client import Histogram
-
-    return Histogram(
-        "llm_request_duration_seconds",
-        "LLM call duration in seconds.",
-        labelnames=("provider", "task", "outcome"),
-        buckets=(0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0),
-    )
-
-
 def _build_llm_tokens_total() -> Any:
     from prometheus_client import Counter
 
@@ -131,62 +119,9 @@ def _build_breaker_transitions() -> Any:
     )
 
 
-def _build_quota_events() -> Any:
-    from prometheus_client import Counter
-
-    return Counter(
-        "quota_events_total",
-        "Quota gate outcomes.",
-        labelnames=("outcome",),
-    )
-
-
 # ─────────────────────────────────────────────────────────────────────
 # Public helpers — safe to call when prometheus_client is missing.
 # ─────────────────────────────────────────────────────────────────────
-
-
-@contextmanager
-def llm_call_timer(provider: str, task: str = "chat"):
-    """
-    Context manager: time an LLM call and observe duration histogram.
-
-    Yields: ``stats`` dict populated with seconds_elapsed / outcome / tokens / cost.
-    Callers may set ``stats["tokens"]`` and ``stats["cost_usd"]`` inside the
-    block; ``__exit__`` observes them on the counters.
-    """
-    stats: dict[str, Any] = {"outcome": "ok", "tokens": 0, "cost_usd": 0.0}
-    if not _import_prometheus():
-        yield stats
-        return
-    started = time.perf_counter()
-    try:
-        yield stats
-    except BaseException:
-        stats["outcome"] = "error"
-        raise
-    finally:
-        elapsed = time.perf_counter() - started
-        try:
-            _ensure("llm_request_duration", _build_llm_duration).labels(
-                provider=provider, task=task, outcome=stats["outcome"]
-            ).observe(elapsed)
-        except Exception as e:
-            logger.debug(f"metric observe failed: {e}")
-        if stats.get("tokens"):
-            try:
-                _ensure("llm_tokens_total", _build_llm_tokens_total).labels(provider=provider, direction="total").inc(
-                    int(stats["tokens"])
-                )
-            except Exception as e:
-                logger.debug(f"metric inc failed: {e}")
-        if stats.get("cost_usd"):
-            try:
-                _ensure("llm_cost_usd_total", _build_llm_cost_usd).labels(provider=provider).inc(
-                    float(stats["cost_usd"])
-                )
-            except Exception as e:
-                logger.debug(f"metric inc failed: {e}")
 
 
 @contextmanager
@@ -222,16 +157,6 @@ def record_breaker_transition(provider: str, state: str) -> None:
         logger.debug(f"breaker metric inc failed: {e}")
 
 
-def record_quota_event(outcome: str) -> None:
-    """outcome in {allowed, blocked_user, blocked_global}."""
-    if not _import_prometheus():
-        return
-    try:
-        _ensure("quota_events", _build_quota_events).labels(outcome=outcome).inc()
-    except Exception as e:
-        logger.debug(f"quota metric inc failed: {e}")
-
-
 def record_llm_usage(provider: str, tokens: int, cost_usd: float) -> None:
     """
     Direct counter increment — used when we already know the count (e.g. when
@@ -251,8 +176,3 @@ def record_llm_usage(provider: str, tokens: int, cost_usd: float) -> None:
             _ensure("llm_cost_usd_total", _build_llm_cost_usd).labels(provider=provider).inc(float(cost_usd))
         except Exception as e:
             logger.debug(f"cost metric inc failed: {e}")
-
-
-def is_available() -> bool:
-    """Return True when prometheus_client is importable."""
-    return _import_prometheus()
