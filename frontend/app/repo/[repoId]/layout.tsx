@@ -15,9 +15,22 @@ import { AppRail } from "@/components/shell/AppRail";
 import { TopBar } from "@/components/shell/TopBar";
 import { Inspector } from "@/components/shell/Inspector";
 import { useParams, usePathname, useRouter, useSearchParams } from "next/navigation";
-import { useState, type MouseEvent } from "react";
+import { useState, useSyncExternalStore, type MouseEvent } from "react";
 import { flushSync } from "react-dom";
 import { Menu } from "lucide-react";
+import { WorkbenchTheme } from "@/components/ui/theme-provider";
+
+const themeKey = "codekavi.workbench.theme";
+function subscribeTheme(update: () => void) {
+  window.addEventListener("storage", update);
+  window.addEventListener(themeKey, update);
+  return () => {
+    window.removeEventListener("storage", update);
+    window.removeEventListener(themeKey, update);
+  };
+}
+const readDark = () => localStorage.getItem(themeKey) === "dark";
+const defaultDark = () => false;
 
 function RepoLayoutInner({ children }: { children: React.ReactNode }) {
   const {
@@ -34,18 +47,20 @@ function RepoLayoutInner({ children }: { children: React.ReactNode }) {
   const inspectorOpen = !sidebarCollapsed;
   const [navOpen, setNavOpen] = useState(false);
   const [compact, setCompact] = useState(false);
-  const [tourDark, setTourDark] = useState(false);
-  const [mindmapDark, setMindmapDark] = useState(false);
+  const dark = useSyncExternalStore(subscribeTheme, readDark, defaultDark);
   const pathname = usePathname();
+  const isGraph = pathname.endsWith("/graph");
   const isTour = pathname.endsWith("/tour");
   const chart = useSearchParams().get("type");
   const isMindmap = pathname.endsWith("/visualize") && chart === "mindmap";
-  const dark = isTour ? tourDark : mindmapDark;
-  const setDark = isTour ? setTourDark : setMindmapDark;
+  const isArchitecture = pathname.endsWith("/visualize") && chart === "architecture";
   const router = useRouter();
 
   function toggleTheme(event: MouseEvent<HTMLButtonElement>) {
-    const toggle = () => setDark((current) => !current);
+    const toggle = () => {
+      localStorage.setItem(themeKey, readDark() ? "paper" : "dark");
+      window.dispatchEvent(new Event(themeKey));
+    };
     if (!document.startViewTransition || window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
       toggle();
       return;
@@ -73,7 +88,7 @@ function RepoLayoutInner({ children }: { children: React.ReactNode }) {
   }
 
   return (
-    <div className="workbench flex h-dvh w-full overflow-hidden">
+    <div className="workbench flex h-dvh w-full overflow-hidden" data-workbench-theme={isGraph ? undefined : dark ? "dark" : "paper"}>
       <AppRail repoId={repoId} open={navOpen} compact={compact} onClose={() => setNavOpen(false)} onDetails={() => setSidebarCollapsed(false)} />
 
       <div className="flex min-w-0 flex-1 flex-col">
@@ -88,17 +103,18 @@ function RepoLayoutInner({ children }: { children: React.ReactNode }) {
           repoData={repoData}
           inspectorOpen={inspectorOpen}
           onToggleInspector={() => setSidebarCollapsed(inspectorOpen)}
-          themeSwitch={isTour || isMindmap ? { view: isTour ? "Tour" : "Mind Map", dark, toggle: toggleTheme } : undefined}
+          themeSwitch={isGraph ? undefined : { view: "workbench", dark, toggle: toggleTheme }}
         /></div>
 
         <div className="relative flex min-h-0 flex-1">
           <main
             key={pathname}
-            data-tour-theme={isTour ? (tourDark ? "dark" : "paper") : undefined}
-            data-mindmap-theme={isMindmap ? (mindmapDark ? "dark" : "light") : undefined}
+            data-tour-theme={isTour ? (dark ? "dark" : "paper") : undefined}
+            data-architecture-theme={isArchitecture ? (dark ? "dark" : "paper") : undefined}
+            data-mindmap-theme={isMindmap ? (dark ? "dark" : "light") : undefined}
             className={`wb-tab-content flex min-w-0 flex-1 flex-col ${pathname.endsWith("/visualize") ? "wb-visual-main" : "wb-surface wb-view-main"}`}
           >
-            {children}
+            <WorkbenchTheme value={isGraph ? undefined : dark ? "dark" : "light"}>{children}</WorkbenchTheme>
           </main>
 
           <Inspector

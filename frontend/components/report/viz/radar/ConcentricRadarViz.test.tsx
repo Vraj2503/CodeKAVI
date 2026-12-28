@@ -15,19 +15,21 @@ afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
 describe("Workbench radar", () => {
   it("opens and closes the selected hotspot's details and keeps the chart available", () => {
-    const { container } = render(<ConcentricRadarViz data={data} workbench />);
-    expect(screen.getByRole("heading", { name: "1 hotspot" })).toBeTruthy();
-    const ledger = container.querySelector(".wb-ledger") as HTMLElement;
+    render(<ConcentricRadarViz data={data} workbench />);
+    expect(screen.queryByRole("region", { name: "Ranked modules" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "1 hotspot" }));
+    const ledger = screen.getByRole("region", { name: "Ranked modules" });
     fireEvent.click(within(ledger).getByRole("button", { name: /hot.ts/ }));
     expect(screen.getByRole("button", { name: "Close module details" })).toBeTruthy();
     expect(screen.getByRole("group", { name: "Concentric Radar & Complexity Hull" })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Close module details" }));
-    expect(container.querySelector(".wb-ledger")).toBeTruthy();
+    expect(screen.queryByRole("region", { name: "Ranked modules" })).toBeNull();
   });
   it("pages through ranked modules without growing the ledger", () => {
     const modules = Array.from({ length: 5 }, (_, index) => module("hot-" + index, 60 + index));
-    const { container } = render(<ConcentricRadarViz data={{ ...data, modules }} workbench />);
-    const ledger = within(container.querySelector(".wb-ledger") as HTMLElement);
+    render(<ConcentricRadarViz data={{ ...data, modules }} workbench />);
+    fireEvent.click(screen.getByRole("button", { name: "5 hotspots" }));
+    const ledger = within(screen.getByRole("region", { name: "Ranked modules" }));
     expect(ledger.getByRole("button", { name: /hot-4/ })).toBeTruthy();
     fireEvent.click(ledger.getByRole("button", { name: "Next modules" }));
     expect(ledger.queryByRole("button", { name: /hot-4/ })).toBeNull();
@@ -37,6 +39,7 @@ describe("Workbench radar", () => {
   });
   it("updates independent color, size and search controls", () => {
     render(<ConcentricRadarViz data={data} workbench />);
+    fireEvent.click(screen.getByRole("button", { name: "Display" }));
     fireEvent.click(screen.getByRole("button", { name: "Tier" }));
     expect(screen.getByRole("button", { name: "Tier" }).getAttribute("aria-pressed")).toBe("true");
     fireEvent.click(screen.getByRole("button", { name: "LOC" }));

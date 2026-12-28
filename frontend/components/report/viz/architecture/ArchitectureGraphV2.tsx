@@ -64,7 +64,7 @@ function ArchitectureGraphCanvas({ data }: { data: ArchitectureGraphData }) {
         .querySelectorAll<HTMLElement>(".react-flow__node-architectureNode")
         .forEach((el) => {
           const id = el.getAttribute("data-id");
-          const height = el.getBoundingClientRect().height;
+          const height = el.offsetHeight;
           if (id && height > 0) heights[id] = Math.ceil(height);
         });
       if (Object.keys(heights).length === 0) {
@@ -92,6 +92,10 @@ function ArchitectureGraphCanvas({ data }: { data: ArchitectureGraphData }) {
     return `${data.nodes.length} capabilities, ${data.edges.length} connections${suffix}`;
   }, [data]);
 
+  const displayNodes = useMemo(() => nodes.map(node => ({
+    ...node, selected: node.type === "architectureNode" && node.id === selected?.id,
+  })), [nodes, selected]);
+
   if (error) return <div className="flex h-full items-center justify-center p-6 text-sm text-destructive">{error}</div>;
 
   return (
@@ -100,7 +104,7 @@ function ArchitectureGraphCanvas({ data }: { data: ArchitectureGraphData }) {
         {summary}. Select a capability for evidence.
       </div>
       <ReactFlow
-        nodes={nodes}
+        nodes={displayNodes}
         edges={edges}
         nodeTypes={nodeTypes}
         edgeTypes={edgeTypes}
@@ -113,12 +117,12 @@ function ArchitectureGraphCanvas({ data }: { data: ArchitectureGraphData }) {
             setInspectorOpen(true);
           }
         }}
-        onPaneClick={() => setSelected(null)}
+        onPaneClick={() => setInspectorOpen(false)}
         fitView={false}
         minZoom={0.15}
         proOptions={{ hideAttribution: true }}
       >
-        <Background variant={BackgroundVariant.Dots} gap={24} size={1} />
+        <Background variant={BackgroundVariant.Dots} gap={24} size={1} color="hsl(var(--muted-foreground) / .35)" />
         <Controls className="architecture-flow-controls" showInteractive={false} />
       </ReactFlow>
       <button
@@ -130,15 +134,14 @@ function ArchitectureGraphCanvas({ data }: { data: ArchitectureGraphData }) {
       >
         {inspectorOpen ? <PanelRightClose className="h-4 w-4" /> : <PanelRight className="h-4 w-4" />}
       </button>
-      {inspectorOpen && (
-        <aside className="absolute bottom-0 right-0 top-0 z-10 w-[min(340px,45%)] border-l border-border bg-background/95 shadow-xl backdrop-blur">
-          <ArchitectureInspector
-            node={selected}
-            diagnostics={data.diagnostics}
-            onClose={() => setSelected(null)}
-          />
-        </aside>
-      )}
+      <aside
+        aria-label="Capability details"
+        inert={!inspectorOpen}
+        data-open={inspectorOpen}
+        className="arch-drawer absolute inset-y-0 right-0 z-10 w-[min(360px,100%)] border-l border-border bg-card"
+      >
+        <ArchitectureInspector node={selected} diagnostics={data.diagnostics} />
+      </aside>
     </div>
   );
 }

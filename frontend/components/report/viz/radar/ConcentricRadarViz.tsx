@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useReducer, useEffect, useCallback, useState } from "react";
+import { ChevronDown, Maximize, Minus, Plus, SlidersHorizontal } from "lucide-react";
 import * as d3 from "d3";
 import { VizShell, VizTooltip } from "@/components/viz/VizShell";
 import { useVizCanvas } from "@/components/viz/useVizCanvas";
@@ -34,7 +35,7 @@ function radarReducer(state: RadarState, action: RadarAction): RadarState {
     case "TOGGLE_HULL": return { ...state, showHull: !state.showHull };
     case "TOGGLE_SWEEP": return { ...state, showSweep: !state.showSweep };
     case "HOVER": return { ...state, hoveredId: action.payload };
-    case "SELECT": return { ...state, selectedId: action.payload };
+    case "SELECT": return { ...state, selectedId: action.payload, hoveredId: null };
     case "SEARCH": return { ...state, searchQuery: action.payload };
     default: return state;
   }
@@ -94,44 +95,81 @@ export function ConcentricRadarViz({ data, workbench = false }: ConcentricRadarV
   );
 
   const { hotspots, ranked } = React.useMemo(() => rankRadarModules(data.modules), [data.modules]);
+  const riskBands = React.useMemo(() => {
+    const bands = [
+      { min: 0, label: "Below 15", count: 0 },
+      { min: 15, label: "15–29", count: 0 },
+      { min: 30, label: "30–49", count: 0 },
+      { min: 50, label: "50+", count: 0 },
+    ];
+    for (const module of data.modules) {
+      const band = bands.findLast(band => module.cc >= band.min);
+      if (band) band.count++;
+    }
+    return bands;
+  }, [data.modules]);
   const [page, setPage] = useState(0);
-  const [ledgerOpen, setLedgerOpen] = useState(false);
+  const [menu, setMenu] = useState<"ranked" | "display" | null>(null);
+  const toolsRef = React.useRef<HTMLDivElement>(null);
+  const triggerRef = React.useRef<HTMLButtonElement | null>(null);
+  useEffect(() => {
+    if (!menu) return;
+    function dismiss(event: PointerEvent) {
+      if (!toolsRef.current?.contains(event.target as Node)) setMenu(null);
+    }
+    document.addEventListener("pointerdown", dismiss);
+    return () => document.removeEventListener("pointerdown", dismiss);
+  }, [menu]);
+  function toggleMenu(next: "ranked" | "display", trigger: HTMLButtonElement) {
+    triggerRef.current = trigger;
+    setMenu(menu === next ? null : next);
+  }
   const pages = Math.ceil(ranked.length / 3);
   const currentPage = Math.min(page, Math.max(0, pages - 1));
   const displayed = ranked.slice(currentPage * 3, currentPage * 3 + 3);
   return (
-    <div onKeyDown={event => { if(event.key === "Escape") dispatch({ type: "SELECT", payload: null }); }} className={workbench ? "wb-radar" : "relative flex h-[600px] w-full overflow-hidden bg-background"}>
+    <div className={workbench ? "wb-radar radar-workspace" : "relative flex h-[600px] w-full overflow-hidden bg-background"}
+      onKeyDown={event => {
+        if (event.key !== "Escape") return;
+        if (menu) { setMenu(null); triggerRef.current?.focus(); }
+        else dispatch({ type: "SELECT", payload: null });
+      }}>
       {workbench && (
-        <div className="wb-radar-stage wb-surface">
-          <div className="wb-findings" data-ledger-open={ledgerOpen}>
-            <h1>{hotspots.length === 0 ? "No hotspots" : hotspots.length + (hotspots.length === 1 ? " hotspot" : " hotspots")}</h1>
-            <p className="wb-mono">{data.stats.total_modules} modules / Average complexity {data.stats.avg_cc.toFixed(1)}</p>
-            <button type="button" className="wb-ledger-toggle wb-capsule" aria-expanded={ledgerOpen} onClick={() => {
-                if (selectedModule) dispatch({ type: "SELECT", payload: null });
-                setLedgerOpen(selectedModule ? true : !ledgerOpen);
-              }}>
-              {ledgerOpen && !selectedModule ? "Close list" : "Ranked modules"}
+        <div className="radar-summary" ref={toolsRef}>
+          <button type="button" className="radar-trigger" aria-expanded={menu === "ranked"}
+            onClick={event => toggleMenu("ranked", event.currentTarget)}>
+            <strong className="radar-count">{hotspots.length}</strong> {hotspots.length === 1 ? "hotspot" : "hotspots"} <ChevronDown size={14} />
+          </button>
+          <span className="radar-stats">{data.stats.total_modules} modules · Avg. complexity {data.stats.avg_cc.toFixed(1)}</span>
+          <div className="radar-options export-hide">
+            <RadarSearch
+              inline
+              query={state.searchQuery}
+              onChange={query => dispatch({ type: "SEARCH", payload: query })}
+              matchCount={state.searchQuery ? searchMatches.size : 0}
+              totalCount={data.modules.length}
+            />
+            <button type="button" className="radar-trigger" aria-expanded={menu === "display"}
+              onClick={event => toggleMenu("display", event.currentTarget)}>
+              <SlidersHorizontal size={15} /> Display
             </button>
-            {selectedModule ? <RadarInspector inline module={selectedModule} tiers={data.tiers} onClose={() => dispatch({ type: "SELECT", payload: null })} onNavigate={id => dispatch({ type: "SELECT", payload: id })} /> : <div className="wb-ledger">
-              <div className="wb-ledger-head">
-                <span>{hotspots.length ? "Module" : "Highest complexity"}</span><span>Complexity</span>
-              </div>
+          </div>
+          {menu === "ranked" && <section className="radar-popover radar-ranked" aria-label="Ranked modules">
+            <div className="radar-ranked-head"><span>Ranked modules</span><span>Complexity</span></div>
               {displayed.map(module => (
                 <button
                   key={module.id}
                   type="button"
-                  className={`wb-ledger-row ${state.hoveredId === module.id || state.selectedId === module.id ? "wb-ledger-active" : ""}`}
+                  className="radar-ranked-row"
                   title={module.path}
                   aria-pressed={state.selectedId === module.id}
                   onMouseEnter={() => dispatch({ type: "HOVER", payload: module.id })}
                   onMouseLeave={() => dispatch({ type: "HOVER", payload: null })}
                   onFocus={() => dispatch({ type: "HOVER", payload: module.id })}
                   onBlur={() => dispatch({ type: "HOVER", payload: null })}
-                  onClick={() => dispatch({ type: "SELECT", payload: state.selectedId === module.id ? null : module.id })}
+                  onClick={() => { dispatch({ type: "SELECT", payload: module.id }); setMenu(null); triggerRef.current?.focus(); }}
                 >
-                  <span className="wb-ledger-file">{module.name}</span><strong>{module.cc}</strong>
-                  {module.path !== module.name && <small className="wb-ledger-path">{module.path}</small>}
-                  <i style={{ width: `${module.cc / Math.max(1, ranked[0]?.cc ?? 1) * 100}%` }} />
+                  <span className="truncate">{module.name}</span><strong>{module.cc}</strong>
                 </button>
               ))}
               {ranked.length > 3 && (
@@ -141,12 +179,31 @@ export function ConcentricRadarViz({ data, workbench = false }: ConcentricRadarV
                   <button aria-label="Next modules" disabled={currentPage + 1 >= pages} onClick={() => setPage(currentPage + 1)}>Next</button>
                 </div>
               )}
-            </div>}
+          </section>}
+          {menu === "display" && <div className="radar-popover radar-display">
+          <div className="radar-setting" role="group" aria-label="Color mode"><span>Color by</span>
+            {(["risk", "tier"] as const).map(mode => (
+              <button key={mode} aria-pressed={state.colorMode === mode} onClick={() => dispatch({ type: "SET_COLOR_MODE", payload: mode })}>
+                {mode === "risk" ? "Risk" : "Tier"}
+              </button>
+            ))}
           </div>
-          <div className="wb-plot"><span className="wb-kicker">Architectural tiers</span></div>
+          <div className="radar-setting" role="group" aria-label="Size mode"><span>Size by</span>
+            {(["cc", "loc"] as const).map(mode => (
+              <button key={mode} aria-pressed={state.sizeMode === mode} onClick={() => dispatch({ type: "SET_SIZE_MODE", payload: mode })}>
+                {mode.toUpperCase()}
+              </button>
+            ))}
+          </div>
+          <div className="radar-setting"><span>Layers</span>
+              <label><input type="checkbox" checked={state.showHull} onChange={() => dispatch({ type: "TOGGLE_HULL" })} /> Hull</label>
+              <label><input type="checkbox" checked={state.showSweep} onChange={() => dispatch({ type: "TOGGLE_SWEEP" })} /> Sweep</label>
+            </div>
+
+          </div>}
         </div>
       )}
-      <div className={workbench ? "wb-radar-canvas" : "flex-1 relative"}>
+      <div className={workbench ? "radar-plot" : "flex-1 relative"}>
         <VizShell
           canvas={canvas}
           zoom={zoom}
@@ -168,7 +225,7 @@ export function ConcentricRadarViz({ data, workbench = false }: ConcentricRadarV
             }}
           >
             <g ref={gRef}>
-              <BackgroundRings tiers={data.tiers} />
+              <BackgroundRings tiers={data.tiers} instrument={workbench} />
               <SweepBeam visible={state.showSweep} reducedMotion={reducedMotion} />
               <ComplexityHull modules={data.modules} visible={state.showHull} />
               <DependencyArcs edges={data.edges} modules={data.modules} hoveredId={state.hoveredId} selectedId={state.selectedId} reducedMotion={reducedMotion} />
@@ -212,9 +269,25 @@ export function ConcentricRadarViz({ data, workbench = false }: ConcentricRadarV
             </VizTooltip>
           )}
         </VizShell>
-        {workbench && selectedModule && (
-          <div className="wb-selected-path" title={selectedModule.path}>{selectedModule.path}</div>
+        {workbench && state.colorMode === "risk" && (
+          <div className="radar-key" aria-label="Module counts by complexity">
+            <span className="radar-key-title">Complexity distribution</span>
+            <div className="radar-key-bar" aria-hidden="true">
+              {riskBands.filter(band => band.count > 0).map(band => (
+                <i key={band.min} style={{ flexGrow: band.count, backgroundColor: riskColor(band.min) }} />
+              ))}
+            </div>
+            <dl>{riskBands.map(band => (
+              <div key={band.min}>
+                <dt><i style={{ backgroundColor: riskColor(band.min) }} />{band.label}</dt>
+                <dd>{band.count}</dd>
+              </div>
+            ))}</dl>
+          </div>
         )}
+        {workbench && selectedModule && <RadarInspector inline module={selectedModule} tiers={data.tiers}
+          onClose={() => dispatch({ type: "SELECT", payload: null })}
+          onNavigate={id => dispatch({ type: "SELECT", payload: id })} />}
 
         {!workbench && <RadarSearch
           query={state.searchQuery}
@@ -225,40 +298,10 @@ export function ConcentricRadarViz({ data, workbench = false }: ConcentricRadarV
       </div>
 
       {workbench && (
-        <div className="wb-chart-controls export-hide">
-          <RadarSearch
-            inline
-            query={state.searchQuery}
-            onChange={query => dispatch({ type: "SEARCH", payload: query })}
-            matchCount={state.searchQuery ? searchMatches.size : 0}
-            totalCount={data.modules.length}
-          />
-          <div className="wb-mode-group" aria-label="Color mode">
-            {(["risk", "tier"] as const).map(mode => (
-              <button key={mode} className="wb-capsule" aria-pressed={state.colorMode === mode} onClick={() => dispatch({ type: "SET_COLOR_MODE", payload: mode })}>
-                {mode === "risk" ? "Risk" : "Tier"}
-              </button>
-            ))}
-          </div>
-          <div className="wb-mode-group" aria-label="Size mode">
-            {(["cc", "loc"] as const).map(mode => (
-              <button key={mode} className="wb-capsule" aria-pressed={state.sizeMode === mode} onClick={() => dispatch({ type: "SET_SIZE_MODE", payload: mode })}>
-                {mode.toUpperCase()}
-              </button>
-            ))}
-          </div>
-          <details className="wb-layers">
-            <summary className="wb-capsule">Layers</summary>
-            <div>
-              <label><input type="checkbox" checked={state.showHull} onChange={() => dispatch({ type: "TOGGLE_HULL" })} /> Hull</label>
-              <label><input type="checkbox" checked={state.showSweep} onChange={() => dispatch({ type: "TOGGLE_SWEEP" })} /> Sweep</label>
-            </div>
-          </details>
-          <div className="wb-zoom">
-            <button className="wb-capsule" aria-label="Zoom out" onClick={zoom.zoomOut}>−</button>
-            <button className="wb-capsule" aria-label="Zoom in" onClick={zoom.zoomIn}>+</button>
-            <button className="wb-capsule" onClick={() => zoom.fitToView()}>Fit</button>
-          </div>
+        <div className="radar-zoom export-hide" role="group" aria-label="Radar zoom">
+          <button aria-label="Zoom out" title="Zoom out" onClick={zoom.zoomOut}><Minus size={16} /></button>
+          <button aria-label="Zoom in" title="Zoom in" onClick={zoom.zoomIn}><Plus size={16} /></button>
+          <button aria-label="Fit radar" title="Fit radar" onClick={() => zoom.fitToView()}><Maximize size={15} /></button>
         </div>
       )}
       {!workbench && <RadarInspector
@@ -270,4 +313,3 @@ export function ConcentricRadarViz({ data, workbench = false }: ConcentricRadarV
     </div>
   );
 }
-

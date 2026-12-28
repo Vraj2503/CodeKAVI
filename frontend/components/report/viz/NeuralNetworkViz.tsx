@@ -25,7 +25,7 @@ import {
   resolveSurface,
   type SurfaceId,
 } from "@/lib/viz/palettes";
-import { useTheme } from "next-themes";
+import { useResolvedTheme } from "@/components/ui/theme-provider";
 import { STYLES, DEFAULT_STYLE, styleById } from "@/lib/viz/styles";
 import { cn } from "@/lib/utils";
 import { toast } from "sonner";
@@ -87,7 +87,7 @@ function ModelFigure({ model: detected }: { model: NNModel }) {
   const palette = paletteById(paletteId);
 
   // Explicit pick → the style's own implied ground → the app theme.
-  const { resolvedTheme } = useTheme();
+  const resolvedTheme = useResolvedTheme();
   const surface = resolveSurface(
     style,
     surfaceTouched ? surfaceId : null,
