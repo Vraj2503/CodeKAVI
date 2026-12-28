@@ -494,7 +494,7 @@ function isEmptyVisualization(type: VizType, data: any) {
         !data.root || !data.root.children || data.root.children.length === 0
       );
     case "neural_network":
-      return !data.models || data.models.length === 0;
+      return !data.models?.length && !data.records?.length;
     case "knowledge":
       return !data.nodes || data.nodes.length === 0;
     default:

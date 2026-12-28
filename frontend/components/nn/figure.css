@@ -1,0 +1,35 @@
+/* The figures name this family themselves, so a saved SVG asks for the same one. */
+@font-face {
+  font-family: "Source Serif 4";
+  font-weight: 400;
+  src: url("../../lib/nn/font/SourceSerif4Caption-Regular.ttf.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "Source Serif 4";
+  font-weight: 600;
+  src: url("../../lib/nn/font/SourceSerif4Caption-Semibold.ttf.woff2") format("woff2");
+}
+
+/* On screen, not in a saved file. The paper is the figure's own color (INK.paper), whatever the app's theme. */
+.nn-figure {
+  overflow: auto;
+  background: #fdfdfb;
+}
+.nn-figure > svg {
+  display: block;
+  width: min(100%, 56rem);
+  height: auto;
+  margin-inline: auto;
+}
+
+/* In the workbench a figure shows all at once, unless its smallest text would be under 11px: then it scrolls.
+   --shape is its width over its height. The workbench's own rule for drawings would shrink it regardless. */
+.wb-network .nn-figure {
+  container-type: size;
+}
+.wb-network .nn-figure > svg {
+  width: max(44rem, min(60rem, 100cqw, 100cqh * var(--shape)));
+  max-width: none !important;
+  max-height: none !important;
+}

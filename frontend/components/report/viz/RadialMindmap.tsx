@@ -580,8 +580,11 @@ export function RadialMindmap({ root, palette, className }: RadialMindmapProps) 
   const focus = useRef<string | null>(null);
   const camRef = useRef(cam);
   const posRef = useRef(pos);
-  camRef.current = cam;
-  posRef.current = pos;
+  // Before the effect below that reads them, so it starts from what's on screen.
+  useEffect(() => {
+    camRef.current = cam;
+    posRef.current = pos;
+  });
 
   // A different repository starts from its own default view.
   const first = useRef(true);

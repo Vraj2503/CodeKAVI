@@ -1,0 +1,603 @@
+{
+ "$defs": {
+  "CodeRef": {
+   "additionalProperties": false,
+   "properties": {
+    "end_line": {
+     "anyOf": [
+      {
+       "type": "integer"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "End Line"
+    },
+    "file": {
+     "title": "File",
+     "type": "string"
+    },
+    "line": {
+     "title": "Line",
+     "type": "integer"
+    }
+   },
+   "required": [
+    "file",
+    "line"
+   ],
+   "title": "CodeRef",
+   "type": "object"
+  },
+  "Configuration": {
+   "additionalProperties": false,
+   "description": "One way the repo builds this model.",
+   "properties": {
+    "call": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Call"
+    },
+    "code": {
+     "anyOf": [
+      {
+       "$ref": "#/$defs/CodeRef"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "label": {
+     "title": "Label",
+     "type": "string"
+    }
+   },
+   "required": [
+    "label"
+   ],
+   "title": "Configuration",
+   "type": "object"
+  },
+  "Edge": {
+   "additionalProperties": false,
+   "description": "One tensor handed on. An end is a node id, \"@in:k\" or \"@out:k\"; \"#2\" marks a node's second call.\n\nA module's edges are in the order its code runs.",
+   "properties": {
+    "dst": {
+     "title": "Dst",
+     "type": "string"
+    },
+    "dst_port": {
+     "default": 0,
+     "title": "Dst Port",
+     "type": "integer"
+    },
+    "residual": {
+     "default": false,
+     "title": "Residual",
+     "type": "boolean"
+    },
+    "src": {
+     "title": "Src",
+     "type": "string"
+    },
+    "src_port": {
+     "default": 0,
+     "title": "Src Port",
+     "type": "integer"
+    }
+   },
+   "required": [
+    "src",
+    "dst"
+   ],
+   "title": "Edge",
+   "type": "object"
+  },
+  "Family": {
+   "additionalProperties": false,
+   "properties": {
+    "basis": {
+     "title": "Basis",
+     "type": "string"
+    },
+    "value": {
+     "enum": [
+      "transformer",
+      "convnet",
+      "recurrent",
+      "mlp",
+      "unknown"
+     ],
+     "title": "Value",
+     "type": "string"
+    }
+   },
+   "required": [
+    "value",
+    "basis"
+   ],
+   "title": "Family",
+   "type": "object"
+  },
+  "InputSpec": {
+   "additionalProperties": false,
+   "properties": {
+    "basis": {
+     "title": "Basis",
+     "type": "string"
+    },
+    "dtype": {
+     "enum": [
+      "float",
+      "long",
+      "unknown"
+     ],
+     "title": "Dtype",
+     "type": "string"
+    },
+    "layout": {
+     "enum": [
+      "NCHW",
+      "NL",
+      "NC",
+      "unknown"
+     ],
+     "title": "Layout",
+     "type": "string"
+    },
+    "name": {
+     "title": "Name",
+     "type": "string"
+    },
+    "shape": {
+     "anyOf": [
+      {
+       "items": {
+        "$ref": "#/$defs/Val"
+       },
+       "type": "array"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Shape"
+    }
+   },
+   "required": [
+    "name",
+    "layout",
+    "dtype",
+    "basis"
+   ],
+   "title": "InputSpec",
+   "type": "object"
+  },
+  "Node": {
+   "additionalProperties": false,
+   "description": "layer: a framework layer \u00b7 module: a class in the repo, or a container \u00b7 op: a call in forward \u00b7\nparam, buffer: a tensor the module holds itself.",
+   "properties": {
+    "args": {
+     "anyOf": [
+      {
+       "additionalProperties": {
+        "$ref": "#/$defs/Val"
+       },
+       "type": "object"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Args"
+    },
+    "call": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Call"
+    },
+    "category": {
+     "enum": [
+      "conv",
+      "pool",
+      "norm",
+      "act",
+      "dense",
+      "attention",
+      "embedding",
+      "recurrent",
+      "dropout",
+      "reshape",
+      "math",
+      "merge",
+      "source",
+      "param",
+      "container",
+      "unknown"
+     ],
+     "title": "Category",
+     "type": "string"
+    },
+    "children": {
+     "anyOf": [
+      {
+       "items": {
+        "type": "string"
+       },
+       "type": "array"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Children"
+    },
+    "cls": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Cls"
+    },
+    "code": {
+     "anyOf": [
+      {
+       "$ref": "#/$defs/CodeRef"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "flow": {
+     "anyOf": [
+      {
+       "items": {
+        "$ref": "#/$defs/Edge"
+       },
+       "type": "array"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Flow"
+    },
+    "id": {
+     "title": "Id",
+     "type": "string"
+    },
+    "kind": {
+     "enum": [
+      "module",
+      "layer",
+      "op",
+      "param",
+      "buffer"
+     ],
+     "title": "Kind",
+     "type": "string"
+    },
+    "notes": {
+     "anyOf": [
+      {
+       "items": {
+        "type": "string"
+       },
+       "type": "array"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Notes"
+    },
+    "op": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Op"
+    },
+    "repeat": {
+     "anyOf": [
+      {
+       "$ref": "#/$defs/Repeat"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "role": {
+     "anyOf": [
+      {
+       "enum": [
+        "attention",
+        "mlp",
+        "block"
+       ],
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Role"
+    },
+    "role_basis": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Role Basis"
+    },
+    "shape": {
+     "anyOf": [
+      {
+       "items": {
+        "$ref": "#/$defs/Val"
+       },
+       "type": "array"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Shape"
+    }
+   },
+   "required": [
+    "id",
+    "kind",
+    "category"
+   ],
+   "title": "Node",
+   "type": "object"
+  },
+  "Repeat": {
+   "additionalProperties": false,
+   "description": "This node stands for `count` identical ones in a row, each fed by the one before.",
+   "properties": {
+    "count": {
+     "$ref": "#/$defs/Val"
+    },
+    "names": {
+     "items": {
+      "type": "string"
+     },
+     "title": "Names",
+     "type": "array"
+    }
+   },
+   "required": [
+    "count",
+    "names"
+   ],
+   "title": "Repeat",
+   "type": "object"
+  },
+  "Symbol": {
+   "additionalProperties": false,
+   "description": "A setting the values depend on. `editable`: changing it changes numbers, not the structure.",
+   "properties": {
+    "editable": {
+     "title": "Editable",
+     "type": "boolean"
+    },
+    "group": {
+     "enum": [
+      "config",
+      "arg",
+      "input"
+     ],
+     "title": "Group",
+     "type": "string"
+    },
+    "label": {
+     "title": "Label",
+     "type": "string"
+    },
+    "value": {
+     "$ref": "#/$defs/Val"
+    }
+   },
+   "required": [
+    "label",
+    "group",
+    "editable",
+    "value"
+   ],
+   "title": "Symbol",
+   "type": "object"
+  },
+  "Val": {
+   "additionalProperties": false,
+   "properties": {
+    "at": {
+     "anyOf": [
+      {
+       "$ref": "#/$defs/CodeRef"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "candidates": {
+     "anyOf": [
+      {
+       "items": {},
+       "type": "array"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Candidates"
+    },
+    "expr": {
+     "default": null,
+     "title": "Expr"
+    },
+    "src": {
+     "enum": [
+      "code",
+      "config",
+      "default",
+      "computed",
+      "inferred",
+      "unknown"
+     ],
+     "title": "Src",
+     "type": "string"
+    },
+    "text": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Text"
+    },
+    "v": {
+     "default": null,
+     "title": "V"
+    }
+   },
+   "required": [
+    "src"
+   ],
+   "title": "Val",
+   "type": "object"
+  }
+ },
+ "additionalProperties": false,
+ "properties": {
+  "configuration": {
+   "$ref": "#/$defs/Configuration"
+  },
+  "family": {
+   "$ref": "#/$defs/Family"
+  },
+  "framework": {
+   "const": "torch",
+   "title": "Framework",
+   "type": "string"
+  },
+  "gaps": {
+   "items": {
+    "type": "string"
+   },
+   "title": "Gaps",
+   "type": "array"
+  },
+  "id": {
+   "title": "Id",
+   "type": "string"
+  },
+  "inputs": {
+   "items": {
+    "$ref": "#/$defs/InputSpec"
+   },
+   "title": "Inputs",
+   "type": "array"
+  },
+  "ir_version": {
+   "const": 2,
+   "title": "Ir Version",
+   "type": "integer"
+  },
+  "name": {
+   "title": "Name",
+   "type": "string"
+  },
+  "nodes": {
+   "additionalProperties": {
+    "$ref": "#/$defs/Node"
+   },
+   "title": "Nodes",
+   "type": "object"
+  },
+  "symbols": {
+   "additionalProperties": {
+    "$ref": "#/$defs/Symbol"
+   },
+   "title": "Symbols",
+   "type": "object"
+  },
+  "ties": {
+   "items": {
+    "items": {
+     "type": "string"
+    },
+    "type": "array"
+   },
+   "title": "Ties",
+   "type": "array"
+  }
+ },
+ "required": [
+  "ir_version",
+  "id",
+  "name",
+  "framework",
+  "configuration",
+  "nodes",
+  "ties",
+  "symbols",
+  "inputs",
+  "family",
+  "gaps"
+ ],
+ "title": "NNModel",
+ "type": "object"
+}

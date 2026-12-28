@@ -64,7 +64,7 @@ function renderViz(type: string, data: any) {
         );
       return <RadialMindmap root={data.root} />;
     case "neural_network":
-      if (!data.models || data.models.length === 0)
+      if (!data.models?.length && !data.records?.length)
         return (
           <EmptyViz message="No neural network found. This view reads PyTorch (nn.Module, nn.Sequential), Keras, TensorFlow and Hugging Face transformers — scikit-learn and gradient-boosting pipelines aren't drawn yet." />
         );

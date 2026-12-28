@@ -39,6 +39,7 @@ from rune.index_status import COMPLETE, NOT_CONFIGURED, PENDING, make_status, re
 from rune.indexer import index_recipe, index_repository_and_record
 from rune.limiter import per_minute
 from rune.logging_config import repo_id_ctx
+from rune.nn import RepoFiles, models_to_draw
 from rune.nn_extractor import extract_all_models, select_nn_candidates
 from rune.pipeline_models import DepGraph
 from rune.routes._errors import internal_error, scrub_message
@@ -96,6 +97,7 @@ class PipelineResult:
     module_graph: dict
     selected_files: list
     nn_models: list
+    nn_records: list
     symbol_graph: dict
 
 
@@ -184,16 +186,32 @@ async def _run_pipeline(
     # NN Model Extraction (before content_cache is cleared)
     # Candidates come from the parsed import graph (immune to the classifier's
     # 4KB window / import aliasing), not just the winner-takes-all role label.
+    # Both readers need whole files: by now content_cache holds only the first 4KB of
+    # each, so they get what the traverser loaded, and read the rest from disk.
     nn_models = []
+    nn_records = []
     ml_model_files = select_nn_candidates(file_profiles, dep_data)
     try:
-        if ml_model_files and content_cache:
+        if ml_model_files:
             try:
                 nn_models = await _run_sync(
-                    extract_all_models, ml_model_files, content_cache=content_cache, repo_root=clone_info["clone_path"]
+                    extract_all_models,
+                    ml_model_files,
+                    content_cache=content_cache_dict,
+                    repo_root=clone_info["clone_path"],
                 )
             except Exception as e:
                 logger.warning(f"NN extraction failed: {e}")
+            try:
+                python = [f.path for f in repo_data.files if f.path.endswith(".py")]
+                ranked = sorted(ml_model_files, key=lambda f: (f.get("role") == "test", -f.get("importance_score", 0)))
+                nn_records = await _run_sync(
+                    models_to_draw,
+                    RepoFiles(clone_info["clone_path"], python, content_cache_dict),
+                    [f["path"] for f in ranked if f["path"].endswith(".py")],
+                )
+            except Exception as e:
+                logger.warning(f"Reading models for the NN figures failed: {e}")
     finally:
         # M-09: clear in finally so a failure/cancellation during NN
         # extraction can't skip cache cleanup and leak content_cache.
@@ -279,6 +297,7 @@ async def _run_pipeline(
         module_graph=module_graph,
         selected_files=selected_files,
         nn_models=nn_models,
+        nn_records=nn_records,
         symbol_graph=symbol_graph,
     )
     yield ("__result__", 100, "", result)
@@ -770,6 +789,9 @@ async def analyze_stream(
                 "module_graph": module_graph,
                 "selected_files": selected_files,
                 "nn_models": nn_models,
+                # The models read in full, for the NN view's figures (rune/nn). Served by
+                # /visualize/nn; nn_models is what that view shows for the rest.
+                "nn_records": pipeline_result.nn_records,
                 # Cached, not returned in the response body — /visualize/knowledge
                 # serves it from here, and the browser already receives file_profiles
                 # in full without a second per-symbol payload on top.

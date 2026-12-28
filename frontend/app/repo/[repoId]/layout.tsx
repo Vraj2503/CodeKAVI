@@ -55,6 +55,7 @@ function RepoLayoutInner({ children }: { children: React.ReactNode }) {
   const isMindmap = pathname.endsWith("/visualize") && chart === "mindmap";
   const isArchitecture = pathname.endsWith("/visualize") && chart === "architecture";
   const router = useRouter();
+  const wipe = useRef<Animation>(null);
 
   function toggleTheme(event: MouseEvent<HTMLButtonElement>) {
     const toggle = () => {
@@ -73,12 +74,14 @@ function RepoLayoutInner({ children }: { children: React.ReactNode }) {
       Math.max(y, window.innerHeight - y),
     );
 
+    // Chromium crashes the tab if a new transition starts while this still animates the old one's snapshot.
+    wipe.current?.cancel();
     const transition = document.startViewTransition({
       update: () => flushSync(toggle),
       types: ["workbench-theme"],
     });
     void transition.ready.then(() => {
-      document.documentElement.animate(
+      wipe.current = document.documentElement.animate(
         { clipPath: [`circle(0px at ${x}px ${y}px)`, `circle(${radius}px at ${x}px ${y}px)`] },
         { duration: 750, easing: "cubic-bezier(.25, .8, .35, 1)", pseudoElement: "::view-transition-new(root)" },
       );

@@ -23,6 +23,10 @@ interface ExportOptions {
   scale?: number;
   /** Painted behind the figure. `null` leaves PNG transparent. */
   background?: string | null;
+  /** What one unit of the figure's viewBox is. "pt" keeps a figure drawn for print at its printed size. */
+  unit?: "px" | "pt";
+  /** Styles to put inside the file, such as fonts it can't count on finding. */
+  css?: string;
 }
 
 /**
@@ -64,6 +68,7 @@ export function intrinsicSize(svg: SVGSVGElement): {
 export function serializeSvg(
   svg: SVGSVGElement,
   background?: string | null,
+  { unit = "px", css }: Pick<ExportOptions, "unit" | "css"> = {},
 ): string {
   const clone = svg.cloneNode(true) as SVGSVGElement;
 
@@ -79,8 +84,8 @@ export function serializeSvg(
 
   clone.setAttribute("xmlns", "http://www.w3.org/2000/svg");
   clone.setAttribute("xmlns:xlink", "http://www.w3.org/1999/xlink");
-  clone.setAttribute("width", String(width));
-  clone.setAttribute("height", String(height));
+  clone.setAttribute("width", unit === "pt" ? `${width}pt` : String(width));
+  clone.setAttribute("height", unit === "pt" ? `${height}pt` : String(height));
   // Rewritten unconditionally: the source viewBox still carries the trimmed
   // band, and leaving it would letterbox the drawing back into that space.
   clone.setAttribute("viewBox", `0 0 ${width} ${height}`);
@@ -93,6 +98,11 @@ export function serializeSvg(
     rect.setAttribute("height", "100%");
     rect.setAttribute("fill", background);
     clone.insertBefore(rect, clone.firstChild);
+  }
+  if (css) {
+    const style = document.createElementNS("http://www.w3.org/2000/svg", "style");
+    style.textContent = css;
+    clone.insertBefore(style, clone.firstChild);
   }
 
   const text = new XMLSerializer().serializeToString(clone);
@@ -115,9 +125,9 @@ function triggerDownload(blob: Blob, filename: string) {
 export async function exportFigure(
   svg: SVGSVGElement,
   format: ExportFormat,
-  { filename, scale = 3, background = "#ffffff" }: ExportOptions,
+  { filename, scale = 3, background = "#ffffff", unit, css }: ExportOptions,
 ): Promise<void> {
-  const source = serializeSvg(svg, background);
+  const source = serializeSvg(svg, background, { unit, css });
 
   if (format === "svg") {
     triggerDownload(
