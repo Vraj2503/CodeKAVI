@@ -1,0 +1,1041 @@
+"""Small models written the ways people write models, to check the reader on Python rather than on two repos.
+
+PyTorch runs this file for its answers (pytorch_answers.py); the extractor only reads it. Each function at the
+bottom of a section builds one model with its defaults, and INPUTS gives the sizes it's run on.
+"""
+
+import copy
+import math
+from collections import OrderedDict
+from dataclasses import dataclass, field
+from functools import partial
+
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+
+TRANSFORMS = dict(image_size=32)
+
+INPUTS: dict[str, list[list[int]]] = {
+    "from_a_table": [[1, 3, 32, 32]],
+    "named_layers": [[1, 3, 32, 32]],
+    "unet": [[1, 3, 32, 32]],
+    "bottlenecks": [[1, 3, 32, 32]],
+    "sequential_subclass": [[1, 3, 32, 32]],
+    "branches": [[1, 3, 32, 32]],
+    "patches": [[1, 3, 32, 32]],
+    "hand_attention": [[1, 24]],
+    "cloned_layers": [[1, 24], [1, 24]],
+    "tied_functional": [[1, 24]],
+    "recurrent": [[1, 24]],
+    "autoencoder": [[1, 784]],
+    "from_config": [[1, 48]],
+    "less_common": [[1, 24]],
+    "in_place": [[1, 6]],
+    "growing": [[1, 8, 32, 32]],
+    "functional_cnn": [[1, 1, 32, 32]],
+    "padded_skips": [[1, 3, 32, 32]],
+    "pre_activation": [[1, 3, 32, 32]],
+    "soft_attention": [[1, 16]],
+    "deep_bottlenecks": [[1, 3, 32, 32]],
+    "long_run": [[1, 3, 32, 32]],
+    "separable": [[1, 3, 32, 32]],
+}
+
+
+# ── Layers from a table, a loop with a changing width, and flags ───────
+
+WIDTHS = {"small": [16, "M", 32, 32, "M"], "large": [64, "M", 128, 128, "M"]}
+
+
+def make_features(cfg, batch_norm=False, in_channels=3):
+    layers = []
+    for v in cfg:
+        if v == "M":
+            layers += [nn.MaxPool2d(kernel_size=2, stride=2)]
+        else:
+            conv = nn.Conv2d(in_channels, v, kernel_size=3, padding=1)
+            layers += [conv, nn.BatchNorm2d(v), nn.ReLU(inplace=True)] if batch_norm else [conv, nn.ReLU(inplace=True)]
+            in_channels = v
+    return nn.Sequential(*layers), in_channels
+
+
+class TableNet(nn.Module):
+    def __init__(self, size="small", num_classes=10, dropout=0.5):
+        super(TableNet, self).__init__()
+        self.features, out = make_features(WIDTHS[size], batch_norm=True)
+        self.classifier = nn.Sequential(
+            nn.Linear(out * 8 * 8, 64), nn.ReLU(True), nn.Dropout(p=dropout), nn.Linear(64, num_classes)
+        )
+
+    def forward(self, x):
+        x = self.features(x)
+        x = x.view(x.size(0), -1)
+        return self.classifier(x)
+
+
+def from_a_table():
+    return TableNet()
+
+
+# ── Layers added by name, read back by name ────────────────────────────
+
+
+class Unit(nn.Module):
+    growth = 2
+
+    def __init__(self, in_c, out_c, *, act=nn.ReLU, norm=None, **conv_options):
+        super().__init__()
+        norm = norm or partial(nn.GroupNorm, 4)
+        self.add_module("conv", nn.Conv2d(in_c, out_c, 3, bias=False, **conv_options))
+        self.add_module("norm", norm(out_c))
+        self.act = act()
+        self.shortcut = nn.Identity() if in_c == out_c else nn.Conv2d(in_c, out_c, 1)
+
+    def forward(self, x):
+        return self.act(self.norm(self.conv(x)) + self.shortcut(x))
+
+
+class NamedNet(nn.Module):
+    def __init__(self, depths=(1, 2, 2), width=8):
+        super().__init__()
+        self.stem = nn.Conv2d(3, width, 3, padding=1)
+        self.names = []
+        channels = width
+        for i, depth in enumerate(depths):
+            for j in range(depth):
+                out = channels * Unit.growth if j == 0 and i > 0 else channels
+                name = f"stage{i + 1}_{j}"
+                setattr(self, name, Unit(channels, out, padding=1))
+                self.names.append(name)
+                channels = out
+        self.pool = nn.AdaptiveAvgPool2d(1)
+        self.head = nn.Linear(channels, 10)
+
+    def forward(self, x):
+        x = self.stem(x)
+        for name in self.names:
+            x = getattr(self, name)(x)
+        x = self.pool(x).flatten(1)
+        return self.head(x)
+
+
+def named_layers():
+    return NamedNet()
+
+
+# ── A U-Net: a stack of skips, transposed convolutions, concatenation ──
+
+
+def double_conv(a, b):
+    return nn.Sequential(
+        nn.Conv2d(a, b, 3, padding=1),
+        nn.BatchNorm2d(b),
+        nn.ReLU(),
+        nn.Conv2d(b, b, 3, padding=1),
+        nn.BatchNorm2d(b),
+        nn.ReLU(),
+    )
+
+
+class UNet(nn.Module):
+    def __init__(self, in_channels=3, out_channels=2, features=[8, 16, 32]):
+        super().__init__()
+        self.downs = nn.ModuleList()
+        self.ups = nn.ModuleList()
+        self.pool = nn.MaxPool2d(2, 2)
+        for feature in features:
+            self.downs.append(double_conv(in_channels, feature))
+            in_channels = feature
+        for feature in reversed(features):
+            self.ups.append(nn.ConvTranspose2d(feature * 2, feature, 2, 2))
+            self.ups.append(double_conv(feature * 2, feature))
+        self.bottleneck = double_conv(features[-1], features[-1] * 2)
+        self.final_conv = nn.Conv2d(features[0], out_channels, 1)
+
+    def forward(self, x):
+        skips = []
+        for down in self.downs:
+            x = down(x)
+            skips.append(x)
+            x = self.pool(x)
+        x = self.bottleneck(x)
+        skips = skips[::-1]
+        for idx in range(0, len(self.ups), 2):
+            x = self.ups[idx](x)
+            skip = skips[idx // 2]
+            x = torch.cat((skip, x), dim=1)
+            x = self.ups[idx + 1](x)
+        return self.final_conv(x)
+
+
+def unet():
+    return UNet()
+
+
+# ── A class passed as an argument, one ReLU used three times ───────────
+
+
+class Bottle(nn.Module):
+    expansion = 4
+
+    def __init__(self, inplanes, planes, stride=1, downsample=None):
+        super().__init__()
+        self.conv1 = nn.Conv2d(inplanes, planes, 1, bias=False)
+        self.bn1 = nn.BatchNorm2d(planes)
+        self.conv2 = nn.Conv2d(planes, planes, 3, stride, 1, groups=planes, bias=False)
+        self.bn2 = nn.BatchNorm2d(planes)
+        self.conv3 = nn.Conv2d(planes, planes * self.expansion, 1, bias=False)
+        self.bn3 = nn.BatchNorm2d(planes * self.expansion)
+        self.relu = nn.ReLU(inplace=True)
+        self.downsample = downsample
+
+    def forward(self, x):
+        residual = x
+        out = self.relu(self.bn1(self.conv1(x)))
+        out = self.relu(self.bn2(self.conv2(out)))
+        out = self.bn3(self.conv3(out))
+        if self.downsample is not None:
+            residual = self.downsample(x)
+        out = out + residual
+        return self.relu(out)
+
+
+class BottleNet(nn.Module):
+    def __init__(self, block, blocks, classes=10):
+        super().__init__()
+        self.planes = 16
+        self.stem = nn.Sequential(OrderedDict([("conv", nn.Conv2d(3, 16, 3, 1, 1)), ("relu", nn.ReLU())]))
+        stages = [self._stage(block, 16 * 2**i, n, stride=min(i + 1, 2)) for i, n in enumerate(blocks)]
+        self.stages = nn.ModuleDict({f"s{i}": s for i, s in enumerate(stages)})
+        self.fc = nn.Linear(self.planes, classes)
+
+    def _stage(self, block, planes, n, stride):
+        downsample = None
+        out = planes * block.expansion
+        if stride != 1 or self.planes != out:
+            downsample = nn.Sequential(nn.Conv2d(self.planes, out, 1, stride), nn.BatchNorm2d(out))
+        blocks = [block(self.planes, planes, stride, downsample)]
+        self.planes = out
+        blocks.extend(block(out, planes) for _ in range(n - 1))
+        return nn.Sequential(*blocks)
+
+    def forward(self, x):
+        x = self.stem(x)
+        for stage in self.stages.values():
+            x = stage(x)
+        return self.fc(x.mean(dim=(2, 3)))
+
+
+def bottlenecks():
+    return BottleNet(Bottle, [3, 4])
+
+
+# ── Classes that extend Sequential and a layer ─────────────────────────
+
+
+class ConvBNAct(nn.Sequential):
+    def __init__(self, a, b, kernel=3, stride=1, groups=1, act=nn.SiLU):
+        padding = (kernel - 1) // 2
+        layers = [nn.Conv2d(a, b, kernel, stride, padding, groups=groups, bias=False), nn.BatchNorm2d(b)]
+        if act is not None:
+            layers.append(act(inplace=True))
+        super().__init__(*layers)
+        self.out_channels = b
+
+
+class ChannelNorm(nn.LayerNorm):
+    def forward(self, x):
+        x = x.permute(0, 2, 3, 1)
+        x = F.layer_norm(x, self.normalized_shape, self.weight, self.bias, self.eps)
+        return x.permute(0, 3, 1, 2)
+
+
+class SubclassNet(nn.Module):
+    def __init__(self):
+        super().__init__()
+        first = ConvBNAct(3, 16, stride=2)
+        rest = [ConvBNAct(first.out_channels, 32, groups=16), ConvBNAct(32, 32, kernel=1, act=None)]
+        self.body = nn.Sequential(first, *rest)
+        self.norm = ChannelNorm(32, eps=1e-6)
+        self.head = nn.Conv2d(32, 10, kernel_size=(1, 1))
+
+    def forward(self, x):
+        for layer in self.body:
+            x = layer(x)
+        return self.head(self.norm(x)).mean([2, 3])
+
+
+def sequential_subclass():
+    return SubclassNet()
+
+
+# ── Parallel branches, a gate, a list of tensors ───────────────────────
+
+
+class Gate(nn.Module):
+    def __init__(self, c, r=4):
+        super().__init__()
+        self.fc1 = nn.Conv2d(c, max(c // r, 2), 1)
+        self.fc2 = nn.Conv2d(max(c // r, 2), c, 1)
+
+    def forward(self, x):
+        scale = F.adaptive_avg_pool2d(x, 1)
+        scale = torch.sigmoid(self.fc2(F.relu(self.fc1(scale))))
+        return x * scale
+
+
+class BranchNet(nn.Module):
+    def __init__(self, c=16):
+        super().__init__()
+        self.stem = nn.Conv2d(3, c, 1)
+        self.branches = nn.ModuleList([nn.Conv2d(c, c // 2, k, padding=k // 2) for k in (1, 3, 5)])
+        self.gate = Gate(3 * (c // 2))
+        self.out = nn.Linear(3 * (c // 2), 4)
+
+    def forward(self, x):
+        x = self.stem(x)
+        outs = [b(x) for b in self.branches]
+        x = torch.cat(outs, 1)
+        x = self.gate(x)
+        x = F.interpolate(x, scale_factor=0.5)
+        x = F.max_pool2d(x, 2)
+        a, b = x.chunk(2, dim=2)
+        x = torch.flatten(F.avg_pool2d(a + b, kernel_size=(4, 8)), 1)
+        return self.out(x)
+
+
+def branches():
+    return BranchNet()
+
+
+# ── A small ViT: class token, position parameter, torch's own attention ─
+
+
+class EncoderLayer(nn.Module):
+    def __init__(self, d, heads, mlp_ratio=4.0):
+        super().__init__()
+        self.norm1 = nn.LayerNorm(d)
+        self.attn = nn.MultiheadAttention(d, heads, batch_first=True)
+        self.norm2 = nn.LayerNorm(d)
+        hidden = int(d * mlp_ratio)
+        self.mlp = nn.Sequential(nn.Linear(d, hidden), nn.GELU(), nn.Linear(hidden, d))
+
+    def forward(self, x):
+        h = self.norm1(x)
+        h, _ = self.attn(h, h, h, need_weights=False)
+        x = x + h
+        return x + self.mlp(self.norm2(x))
+
+
+class PatchNet(nn.Module):
+    def __init__(self, image_size=32, patch=8, d=64, depth=3, heads=4):
+        super().__init__()
+        assert image_size % patch == 0, "patches must tile the image"
+        n = (image_size // patch) ** 2
+        self.to_patches = nn.Conv2d(3, d, patch, patch)
+        self.cls_token = nn.Parameter(torch.zeros(1, 1, d))
+        self.pos = nn.Parameter(torch.randn(1, n + 1, d) * 0.02)
+        self.layers = nn.Sequential(*[EncoderLayer(d, heads) for _ in range(depth)])
+        self.norm = nn.LayerNorm(d)
+        self.head = nn.Linear(d, 10)
+        self.apply(self._init)
+
+    @staticmethod
+    def _init(m):
+        if isinstance(m, nn.Linear):
+            nn.init.xavier_uniform_(m.weight)
+
+    def forward(self, x):
+        b = x.shape[0]
+        x = self.to_patches(x).flatten(2).transpose(1, 2)
+        x = torch.cat([self.cls_token.expand(b, -1, -1), x], dim=1)
+        x = x + self.pos
+        x = self.norm(self.layers(x))
+        return self.head(x[:, 0])
+
+
+def patches():
+    return PatchNet()
+
+
+# ── Attention by hand, a mask buffer, sizes passed around ──────────────
+
+
+class HandAttention(nn.Module):
+    def __init__(self, d, heads, block_size):
+        super().__init__()
+        self.heads, self.d_k = heads, d // heads
+        self.qkv = nn.Linear(d, 3 * d, bias=False)
+        self.proj = nn.Linear(d, d)
+        self.register_buffer("mask", torch.tril(torch.ones(block_size, block_size)).view(1, 1, block_size, block_size))
+
+    def split(self, t, shape):
+        return t.view(*shape, self.heads, self.d_k).transpose(1, 2)
+
+    def forward(self, x):
+        T = x.size(1)
+        q, k, v = map(lambda t: self.split(t, x.shape[:-1]), self.qkv(x).chunk(3, dim=-1))
+        att = q @ k.transpose(-2, -1) * self.d_k**-0.5
+        att = att.masked_fill(self.mask[:, :, :T, :T] == 0, float("-inf"))
+        att = F.softmax(att, dim=-1)
+        y = (att @ v).transpose(1, 2).contiguous().reshape(x.shape[0], T, -1)
+        return self.proj(y)
+
+
+class HandLayer(nn.Module):
+    def __init__(self, d, heads, block_size, last=False):
+        super().__init__()
+        self.ln1, self.ln2 = nn.LayerNorm(d), nn.LayerNorm(d)
+        self.sa = HandAttention(d, heads, block_size)
+        self.ff = nn.Sequential(nn.Linear(d, 4 * d), nn.ReLU(), nn.Linear(4 * d, d), nn.Dropout(0.1))
+        self.last = last
+
+    def forward(self, x):
+        x = x + self.sa(self.ln1(x))
+        x = x + self.ff(self.ln2(x))
+        return x
+
+
+class HandGPT(nn.Module):
+    def __init__(self, vocab=65, d=32, heads=4, layers=3, block_size=24):
+        super().__init__()
+        self.tok = nn.Embedding(vocab, d)
+        self.pos = nn.Embedding(block_size, d)
+        self.blocks = nn.ModuleList([HandLayer(d, heads, block_size) for _ in range(layers)])
+        self.ln = nn.LayerNorm(d)
+        self.out = nn.Linear(d, vocab)
+
+    def forward(self, idx, targets=None):
+        _, T = idx.shape
+        x = self.tok(idx) + self.pos(torch.arange(T, device=idx.device))[None, :, :]
+        for block in self.blocks:
+            x = block(x)
+        logits = self.out(self.ln(x))
+        if targets is None:
+            return logits
+        return logits, F.cross_entropy(logits.flatten(0, 1), targets.flatten())
+
+
+def hand_attention():
+    return HandGPT()
+
+
+# ── Encoder and decoder from copies of one layer, two inputs ───────────
+
+
+def clones(module, n):
+    return nn.ModuleList([copy.deepcopy(module) for _ in range(n)])
+
+
+class CrossLayer(nn.Module):
+    def __init__(self, d, attention, feed_forward):
+        super().__init__()
+        self.self_attn = attention
+        self.cross_attn = copy.deepcopy(attention)
+        self.ff = feed_forward
+        self.norms = clones(nn.LayerNorm(d), 3)
+
+    def forward(self, x, memory):
+        x = x + self.self_attn(self.norms[0](x), self.norms[0](x), self.norms[0](x))[0]
+        x = x + self.cross_attn(self.norms[1](x), memory, memory)[0]
+        return x + self.ff(self.norms[2](x))
+
+
+class Translator(nn.Module):
+    def __init__(self, encoder, decoder, src, tgt, generator):
+        super().__init__()
+        self.encoder, self.decoder = encoder, decoder
+        self.src, self.tgt = src, tgt
+        self.generator = generator
+
+    def encode(self, src):
+        x = self.src(src)
+        for layer in self.encoder:
+            x = layer(x)
+        return x
+
+    def forward(self, src, tgt):
+        memory = self.encode(src)
+        x = self.tgt(tgt)
+        for layer in self.decoder:
+            x = layer(x, memory)
+        return F.log_softmax(self.generator(x), dim=-1)
+
+
+def cloned_layers(vocab=40, d=32, heads=4, n=2, block_size=24):
+    c = copy.deepcopy
+    attention = nn.MultiheadAttention(d, heads, batch_first=True)
+    ff = nn.Sequential(nn.Linear(d, 64), nn.ReLU(), nn.Linear(64, d))
+    return Translator(
+        clones(EncoderLayer(d, heads), n), clones(CrossLayer(d, c(attention), c(ff)), n),
+        nn.Embedding(vocab, d), nn.Embedding(vocab, d), nn.Linear(d, vocab),
+    )
+
+
+# ── A weight used through a function, a parameter that scales, a property ─
+
+
+class ScaledUnit(nn.Module):
+    def __init__(self, d, init=1e-4):
+        super().__init__()
+        self.lin = nn.Linear(d, d)
+        self.gamma = nn.Parameter(init * torch.ones(d)) if init > 0 else None
+
+    @property
+    def scaled(self):
+        return self.gamma is not None
+
+    def forward(self, x):
+        y = torch.tanh(self.lin(x))
+        if self.scaled:
+            y = self.gamma * y
+        return y + x
+
+
+class TiedNet(nn.Module):
+    def __init__(self, vocab=50, d=16, n_ctx=24):
+        super().__init__()
+        self.emb = nn.Embedding(vocab, d)
+        self.units = nn.Sequential(ScaledUnit(d), ScaledUnit(d, init=0))
+        self.bias = nn.Parameter(torch.zeros(vocab))
+
+    def forward(self, ids):
+        x = self.units(self.emb(ids))
+        return F.linear(x, self.emb.weight, self.bias)
+
+
+def tied_functional():
+    return TiedNet()
+
+
+# ── Recurrent layers and what they return ──────────────────────────────
+
+
+class Tagger(nn.Module):
+    def __init__(self, vocab=100, d=16, hidden=12, seq_len=24):
+        super().__init__()
+        self.emb = nn.Embedding(vocab, d, padding_idx=0)
+        self.lstm = nn.LSTM(d, hidden, num_layers=2, batch_first=True, bidirectional=True)
+        self.gru = nn.GRU(input_size=2 * hidden, hidden_size=hidden, batch_first=True)
+        self.fc = nn.Linear(hidden, 5)
+
+    def forward(self, ids):
+        out, (h, c) = self.lstm(self.emb(ids))
+        _, last = self.gru(out)
+        return self.fc(last[-1]), h
+
+
+def recurrent():
+    return Tagger()
+
+
+# ── Widths worked out in loops, a while loop, a generator ──────────────
+
+
+def halving(width, stop):
+    while width > stop:
+        yield width, width // 2
+        width //= 2
+
+
+class Coder(nn.Module):
+    def __init__(self, sizes, act):
+        super().__init__()
+        self.net = nn.Sequential()
+        for i, (a, b) in enumerate(sizes):
+            self.net.add_module("fc%d" % i, nn.Linear(a, b))
+            self.net.add_module("act{}".format(i), act)
+
+    def forward(self, x):
+        return self.net(x)
+
+
+class AutoEncoder(nn.Module):
+    def __init__(self, width=784, hidden=128, code=16):
+        super().__init__()
+        self.inp = nn.Linear(width, hidden)
+        sizes = list(halving(hidden, code))
+        self.encoder = Coder(sizes, nn.ELU())
+        self.decoder = Coder([(b, a) for a, b in sizes[::-1]], nn.ELU())
+        self.out = nn.Linear(hidden, width)
+
+    def forward(self, x):
+        z = self.encoder(self.inp(x))
+        return self.out(self.decoder(z)), z
+
+
+def autoencoder():
+    return AutoEncoder()
+
+
+# ── Settings in a nested dataclass, layers picked from a dictionary ────
+
+ACTIVATIONS = {"relu": nn.ReLU, "gelu": nn.GELU, "tanh": nn.Tanh}
+
+
+@dataclass
+class FFConfig:
+    mult: int = 2
+    act: str = "gelu"
+
+
+@dataclass
+class NetConfig:
+    dim: int = 48
+    n_layer: int = 4
+    drop: float = 0.0
+    bias: bool = False
+    ff: FFConfig = field(default_factory=FFConfig)
+
+    @property
+    def hidden(self):
+        return self.dim * self.ff.mult
+
+
+class FF(nn.Module):
+    def __init__(self, cfg):
+        super().__init__()
+        self.up = nn.Linear(cfg.dim, cfg.hidden, bias=cfg.bias)
+        self.act = ACTIVATIONS[cfg.ff.act]()
+        self.down = nn.Linear(cfg.hidden, cfg.dim, bias=cfg.bias)
+        self.drop = nn.Dropout(cfg.drop) if cfg.drop else nn.Identity()
+
+    def forward(self, x, scale=None):
+        x = self.drop(self.down(self.act(self.up(x))))
+        return x if scale is None else x * scale
+
+
+class ConfigNet(nn.Module):
+    def __init__(self, cfg: NetConfig):
+        super().__init__()
+        self.cfg = cfg
+        self.layers = nn.ModuleList(FF(cfg) for _ in range(cfg.n_layer))
+        self.norm = nn.LayerNorm(cfg.dim, elementwise_affine=False)
+        self.head = nn.Linear(cfg.dim, 7)
+
+    def forward(self, x):
+        for i, layer in enumerate(self.layers):
+            x = x + layer(x)
+            if i == len(self.layers) - 1:
+                x = self.norm(x)
+        return self.head(x)
+
+
+def from_config():
+    return ConfigNet(NetConfig())
+
+
+# ── Less common ways to build modules and handle tensors ───────────────
+
+try:
+    import einops  # noqa
+except ImportError:
+    einops = None
+
+
+class Positions(nn.Module):
+    def __init__(self, d, n):
+        nn.Module.__init__(self)
+        table = torch.zeros(n, d)
+        position = torch.arange(0, n).unsqueeze(1)
+        scale = torch.exp(torch.arange(0, d, 2) * -(math.log(10000.0) / d))
+        table[:, 0::2] = torch.sin(position * scale)
+        self.register_buffer("table", table.unsqueeze(0).transpose(0, 1).transpose(-3, -2))
+        self.register_parameter("extra", None)
+        self.turn = nn.Parameter(torch.eye(d))
+        self.gain = nn.Parameter(torch.tensor([[1.0], [2.0]]).t())
+        self.start = nn.Parameter(torch.ones_like(torch.empty(1, d)))
+
+    def forward(self, x):
+        if self.extra is not None:
+            x = x + self.extra
+        x = x + self.table[:, : x.size(1)]
+        return x @ self.turn * self.gain[..., 0] + self.start
+
+
+class OddHeads(nn.Module):
+    def __init__(self, d: int, heads: int = 2):
+        super().__init__()
+        self.h = heads
+        self.to_qkv = nn.Linear(d, 3 * d)
+        self.mix = nn.Linear(d, d)
+
+    def forward(self, x):
+        b, n, d = x.shape
+        qkv = self.to_qkv(x).reshape(b, n, 3, self.h, d // self.h).permute(2, 0, 3, 1, 4)
+        q, k, v = qkv
+        weights = nn.Softmax(dim=-1)(q @ k.transpose(-1, -2) / math.sqrt(d // self.h))
+        y = (weights @ v).transpose(1, 2).reshape(x.shape[:2] + (d,))
+        a, c = self.mix(y).split([d // 4, d - d // 4], dim=-1)
+        top, _ = torch.cat([c, a], -1).max(dim=1, keepdim=True)
+        return -y + top
+
+
+class Scaled(nn.Linear):
+    def forward(self, x):
+        return super().forward(x) * 0.5
+
+
+class LessCommon(nn.Module):
+    def __init__(self, vocab=40, d=16, n=32):
+        super().__init__()
+        assert isinstance(d, int) and isinstance(self, nn.Module)
+        self.emb = nn.Embedding(vocab, d)
+        self.pos = Positions(d, n)
+        made = [OddHeads(d, heads=h) for h in (2, 4, 8)]
+        self.body = nn.ModuleList(made[:1])
+        self.body.extend(made[1:2])
+        self.body.insert(0, made[2])
+        self.nothing = nn.Sequential()
+        self.spare = nn.Linear(d, d)
+        del self.spare
+        whole = nn.Sequential(nn.Linear(d, d), nn.Tanh(), nn.Linear(d, 3))
+        self.outs = nn.Sequential(*list(whole.children())[:-1], Scaled(d, 5))
+        self.loose = [nn.ReLU(), nn.Tanh()]
+        self.names = [name for name, _ in self.outs.named_children()]
+
+    def forward(self, ids):
+        x = self.pos(self.emb(ids))
+        for layer in self.body[:2]:
+            x = layer(x)
+        x = self.body[-1](x)
+        if self.nothing:
+            x = self.nothing(x)
+        for act in self.loose:
+            x = act(x)
+        parts = x.unbind(1)
+        x = torch.stack([parts[0], parts[1]], dim=1)
+        x = x[..., 1:, :].mean(1)
+        for name in self.names:
+            x = self.outs.get_submodule(name)(x) if name == "9" else self.outs[int(name)](x)
+        return x[:, None]
+
+
+def less_common():
+    return LessCommon()
+
+
+# ── Operations in place, and layers changed after they're made ─────────
+
+
+class MaskedHead(nn.Module):
+    def __init__(self, d, n):
+        super().__init__()
+        self.q, self.k = nn.Linear(d, d), nn.Linear(d, d)
+        self.act = nn.ReLU(inplace=True)
+        self.register_buffer("future", torch.triu(torch.ones(n, n), diagonal=1).bool())
+
+    def forward(self, x):
+        scores = self.q(x) @ self.k(x).transpose(-1, -2)
+        scores.masked_fill_(self.future[: x.size(1), : x.size(1)], float("-inf"))
+        out = scores.softmax(-1) @ x
+        self.act(out)
+        out += x
+        F.relu(out, inplace=True)
+        return out
+
+
+class Reworked(nn.Module):
+    def __init__(self, d=16, n=12, classes=5):
+        super().__init__()
+        self.emb = nn.Embedding(30, d)
+        self.features = nn.Sequential(nn.Linear(d, d), nn.ReLU(), nn.Linear(d, 1000))
+        self.features[2] = nn.Linear(d, d, bias=False)
+        self.features[-2] = nn.GELU()
+        self.heads = nn.ModuleList(modules=[MaskedHead(d, n) for _ in range(2)])
+        self.outs = nn.ModuleDict({"a": nn.Linear(d, 2)})
+        self.outs["b"] = nn.Linear(3, classes)
+        sizes = [d]
+        sizes += [2 * d, d]
+        sizes.extend(range(3, 4))
+        self.tail = nn.Sequential(*[nn.Linear(a, b) for a, b in zip(sizes, sizes[1:])])
+        self.apply(self.start)
+        for name, p in self.named_parameters():
+            if name.endswith("bias"):
+                nn.init.zeros_(p)
+
+    @staticmethod
+    def start(m):
+        if isinstance(m, nn.Linear):
+            nn.init.normal_(m.weight)
+            if m.bias is not None:
+                nn.init.zeros_(m.bias)
+
+    def forward(self, ids):
+        x = self.features(self.emb(ids))
+        for head in self.heads:
+            x = x + head(x)
+        kept = x.clone()
+        kept *= 2
+        return self.outs["b"](self.tail(kept + x))
+
+
+def in_place():
+    return Reworked()
+
+
+# ── A width that grows layer by layer, until its formula is very long ──
+
+
+class Growing(nn.Module):
+    def __init__(self, width=8, growth=2, layers=60):
+        super().__init__()
+        self.layers = layers
+        for i in range(layers):
+            self.add_module(f"grow{i}", nn.Conv2d(width, growth, 1))
+            width += growth
+        self.out = nn.Conv2d(width, 3, 1)
+
+    def forward(self, x):
+        for i in range(self.layers):
+            x = torch.cat([x, getattr(self, f"grow{i}")(x)], 1)
+        return self.out(x)
+
+
+def growing():
+    return Growing()
+
+
+# ── Layers called as functions, strides given as pairs, one pool twice ─
+
+
+class FunctionalCNN(nn.Module):
+    def __init__(self, classes=10):
+        super().__init__()
+        self.conv1 = nn.Conv2d(1, 6, 5)
+        self.conv2 = nn.Conv2d(6, 16, kernel_size=(5, 5), stride=(1, 1))
+        self.conv3 = nn.Conv2d(16, 24, 3, stride=(2, 2), padding=1)
+        self.pool = nn.MaxPool2d(kernel_size=(2, 2), stride=(2, 2))
+        self.drop = nn.Dropout(0.5)
+        self.fc1 = nn.Linear(24 * 3 * 3, 84)
+        self.fc2 = nn.Linear(84, classes)
+
+    def forward(self, x):
+        x = self.pool(F.relu(self.conv1(x)))
+        x = self.pool(F.relu(self.conv2(x)))
+        x = F.leaky_relu(self.conv3(x))
+        x = F.relu(self.fc1(x.view(-1, 24 * 3 * 3)))
+        return F.log_softmax(self.fc2(self.drop(x)), dim=1)
+
+
+def functional_cnn():
+    return FunctionalCNN()
+
+
+# ── Skips that pad with zeros where a block changes size, as for CIFAR ─
+
+
+class Apply(nn.Module):
+    def __init__(self, fn):
+        super().__init__()
+        self.fn = fn
+
+    def forward(self, x):
+        return self.fn(x)
+
+
+class PaddedBlock(nn.Module):
+    def __init__(self, a, b, stride=1):
+        super().__init__()
+        self.conv1 = nn.Conv2d(a, b, 3, stride=stride, padding=1, bias=False)
+        self.bn1 = nn.BatchNorm2d(b)
+        self.conv2 = nn.Conv2d(b, b, 3, padding=1, bias=False)
+        self.bn2 = nn.BatchNorm2d(b)
+        self.shortcut = nn.Sequential()
+        if stride != 1 or a != b:
+            self.shortcut = Apply(lambda x: F.pad(x[:, :, ::2, ::2], (0, 0, 0, 0, b // 4, b // 4), "constant", 0))
+
+    def forward(self, x):
+        out = F.relu(self.bn1(self.conv1(x)))
+        out = self.bn2(self.conv2(out))
+        out += self.shortcut(x)
+        return F.relu(out)
+
+
+class PaddedNet(nn.Module):
+    def __init__(self, blocks=2, classes=10):
+        super().__init__()
+        self.conv1 = nn.Conv2d(3, 16, 3, padding=1, bias=False)
+        self.bn1 = nn.BatchNorm2d(16)
+        width = 16
+        stages = []
+        for stage in range(3):
+            made = []
+            for i in range(blocks):
+                stride = 2 if stage and i == 0 else 1
+                made.append(PaddedBlock(width, 16 * 2**stage, stride))
+                width = 16 * 2**stage
+            stages.append(nn.Sequential(*made))
+        self.stage1, self.stage2, self.stage3 = stages
+        self.linear = nn.Linear(width, classes)
+
+    def forward(self, x):
+        out = F.relu(self.bn1(self.conv1(x)))
+        out = self.stage3(self.stage2(self.stage1(out)))
+        out = F.avg_pool2d(out, out.size()[3])
+        return self.linear(out.view(out.size(0), -1))
+
+
+def padded_skips():
+    return PaddedNet()
+
+
+# ── Normalization before each convolution, and once more at the end ────
+
+
+class PreBlock(nn.Module):
+    def __init__(self, a, b, stride):
+        super().__init__()
+        self.residual = nn.Sequential(
+            nn.GroupNorm(4, a),
+            nn.SiLU(),
+            nn.Conv2d(a, b, 3, stride=stride, padding=1),
+            nn.GroupNorm(4, b),
+            nn.SiLU(),
+            nn.Conv2d(b, b, 3, padding=1),
+        )
+        self.shortcut = nn.Conv2d(a, b, 1, stride=stride) if stride != 1 or a != b else nn.Identity()
+
+    def forward(self, x):
+        return self.residual(x) + self.shortcut(x)
+
+
+class PreNet(nn.Module):
+    def __init__(self, classes=7):
+        super().__init__()
+        self.pre = nn.Conv2d(3, 16, 3, padding=1)
+        self.stage1 = nn.Sequential(PreBlock(16, 16, 1), PreBlock(16, 16, 1))
+        self.stage2 = nn.Sequential(PreBlock(16, 32, 2), PreBlock(32, 32, 1))
+        self.norm = nn.GroupNorm(4, 32)
+        self.head = nn.Linear(32, classes)
+
+    def forward(self, x):
+        x = F.silu(self.norm(self.stage2(self.stage1(self.pre(x)))))
+        x = F.adaptive_avg_pool2d(x, 1)
+        return self.head(torch.flatten(x, 1))
+
+
+def pre_activation():
+    return PreNet()
+
+
+# ── Attention written out with softmax, in a plain list of blocks ──────
+
+
+class SoftAttention(nn.Module):
+    def __init__(self, d, heads, n):
+        super().__init__()
+        self.qkv = nn.Linear(d, 3 * d)
+        self.out = nn.Linear(d, d)
+        self.heads = heads
+        self.register_buffer("mask", torch.tril(torch.ones(n, n)).view(1, 1, n, n))
+
+    def forward(self, x):
+        b, n, d = x.size()
+        q, k, v = (t.view(b, n, self.heads, d // self.heads).transpose(1, 2) for t in self.qkv(x).chunk(3, dim=2))
+        scores = (q @ k.transpose(-2, -1)) * (1.0 / math.sqrt(k.size(-1)))
+        scores = scores.masked_fill(self.mask[:, :, :n, :n] == 0, float("-inf"))
+        y = F.softmax(scores, dim=-1) @ v
+        return self.out(y.transpose(1, 2).contiguous().view(b, n, d))
+
+
+class SoftBlock(nn.Module):
+    def __init__(self, d, heads, n):
+        super().__init__()
+        self.norm1, self.norm2 = nn.LayerNorm(d), nn.LayerNorm(d)
+        self.attn = SoftAttention(d, heads, n)
+        self.ff = nn.Sequential(nn.Linear(d, 4 * d), nn.ReLU(), nn.Linear(4 * d, d))
+
+    def forward(self, x):
+        x = x + self.attn(self.norm1(x))
+        return x + self.ff(self.norm2(x))
+
+
+class SoftGPT(nn.Module):
+    def __init__(self, vocab=50, block_size=16, d=32, heads=4, layers=3):
+        super().__init__()
+        self.tokens = nn.Embedding(vocab, d)
+        self.positions = nn.Embedding(block_size, d)
+        self.blocks = nn.ModuleList([SoftBlock(d, heads, block_size) for _ in range(layers)])
+        self.norm = nn.LayerNorm(d)
+        self.head = nn.Linear(d, vocab, bias=False)
+
+    def forward(self, ids):
+        x = self.tokens(ids) + self.positions(torch.arange(ids.shape[1], device=ids.device))
+        for block in self.blocks:
+            x = block(x)
+        return self.head(self.norm(x))
+
+
+def soft_attention():
+    return SoftGPT()
+
+
+# ── Deep networks: runs of identical blocks and layers, two kinds of block ─
+
+
+def deep_bottlenecks():
+    return BottleNet(Bottle, [3, 4, 6, 3])
+
+
+class LongRun(nn.Module):
+    def __init__(self, classes=10):
+        super().__init__()
+        cfg = [16, 16, "M", 32, 32, "M", 64, 64, 64, "M", 64, 64, 64, "M", 64, 64, 64, "M"]
+        self.features, width = make_features(cfg, batch_norm=True)
+        self.classifier = nn.Sequential(
+            nn.Linear(width, 128), nn.ReLU(), nn.Dropout(), nn.Linear(128, 128), nn.ReLU(), nn.Linear(128, classes)
+        )
+
+    def forward(self, x):
+        return self.classifier(torch.flatten(self.features(x), 1))
+
+
+def long_run():
+    return LongRun()
+
+
+class Inverted(nn.Module):
+    """As in MobileNetV2: the first one doesn't widen, and only one that keeps its size has a skip."""
+
+    def __init__(self, a, b, stride, widen):
+        super().__init__()
+        inner = a * widen
+        layers = [] if widen == 1 else [nn.Conv2d(a, inner, 1, bias=False), nn.BatchNorm2d(inner), nn.ReLU6()]
+        layers += [
+            nn.Conv2d(inner, inner, 3, stride, 1, groups=inner, bias=False),
+            nn.BatchNorm2d(inner),
+            nn.ReLU6(),
+            nn.Conv2d(inner, b, 1, bias=False),
+            nn.BatchNorm2d(b),
+        ]
+        self.conv = nn.Sequential(*layers)
+        self.keeps_size = stride == 1 and a == b
+
+    def forward(self, x):
+        return x + self.conv(x) if self.keeps_size else self.conv(x)
+
+
+class Separable(nn.Module):
+    def __init__(self, classes=10):
+        super().__init__()
+        rows = [(1, 8, 1, 1), (6, 12, 2, 1), (6, 16, 3, 2), (6, 32, 4, 2), (6, 48, 3, 1), (6, 80, 3, 2)]
+        width = 16
+        blocks = []
+        for widen, out, n, stride in rows:
+            for i in range(n):
+                blocks.append(Inverted(width, out, stride if i == 0 else 1, widen))
+                width = out
+        self.stem = nn.Sequential(nn.Conv2d(3, 16, 3, padding=1), nn.BatchNorm2d(16), nn.ReLU6())
+        self.blocks = nn.Sequential(*blocks)
+        self.last = nn.Sequential(nn.Conv2d(width, 160, 1), nn.BatchNorm2d(160), nn.ReLU6())
+        self.fc = nn.Linear(160, classes)
+
+    def forward(self, x):
+        x = self.last(self.blocks(self.stem(x)))
+        return self.fc(F.adaptive_avg_pool2d(x, 1).flatten(1))
+
+
+def separable():
+    return Separable()
