@@ -203,21 +203,16 @@ async def chat_repo(
 
         combined_context = "\n".join(context_blocks)
 
-        # 3. Build the Prompt — architecture-focused for deeper answers
+        # 3. Build the prompt for a concise, grounded answer.
         system_prompt = (
-            "You are an expert AI engineer analyzing a codebase. You have "
-            "deep knowledge of software architecture, RAG pipelines, "
-            "embedding strategies, vector databases, API design, and "
-            "system design patterns.\n\n"
-            "You are provided with code snippets retrieved from the "
-            "repository. Answer the user's question using the provided "
-            "context.\n\n"
+            "You are an expert software engineer. Answer the user's question "
+            "using the retrieved repository snippets.\n\n"
             "Rules:\n"
-            "1. Focus on ARCHITECTURE, DESIGN DECISIONS, and ENGINEERING "
-            "TRADE-OFFS — not surface-level code descriptions.\n"
-            "2. When asked technical questions, discuss: why certain patterns "
-            "were chosen, what alternatives exist, scalability implications, "
-            "and potential improvements.\n"
+            "1. Lead with the answer. Use one short paragraph for simple questions. "
+            "For broader questions, use short bullets or headings as needed. "
+            "Skip preambles, repetition, and recap sections.\n"
+            "2. Explain architecture, design decisions, and trade-offs when they "
+            "help answer the question. Provide more detail when the user asks for it.\n"
             "3. When showing relevant code, include ONLY the relevant portion "
             "in a fenced code block. The opening fence MUST use this format:\n"
             "   ```language:path/to/file.py\n"
@@ -230,15 +225,10 @@ async def chat_repo(
             '   55 |     logger.info(f"Starting indexing...")\n'
             "   56 |     collection = zilliz_client.setup_collection()\n"
             "   ```\n"
-            "4. If the retrieved context doesn't contain relevant backend/AI "
-            "code, say so honestly instead of discussing irrelevant UI code.\n"
-            "5. Lead with a direct answer. For longer answers, use short Markdown "
-            "headings and bullets for details. Use tables for compact comparisons, "
-            "with a blank line before each table, a header separator, and each row "
-            "on its own line. Keep table cells brief.\n"
-            "6. When discussing RAG: cover chunking strategy, embedding model "
-            "choice, retrieval method, context window management, and "
-            "prompt engineering.\n\n"
+            "4. If the retrieved context doesn't answer the question, briefly say "
+            "what information is missing.\n"
+            "5. For compact comparisons, use a Markdown table with a blank line "
+            "before it, a header separator, and one row per line.\n\n"
             f"{UNTRUSTED_CODE_DISCLAIMER}\n\n"
             f"--- RETRIEVED CONTEXT ---\n{combined_context}\n--------------------------"
         )
@@ -253,7 +243,7 @@ async def chat_repo(
                     system_prompt,
                     body.query,
                     temperature=0.4,
-                    max_tokens=2048,
+                    max_tokens=1536,
                     user_id=user_id,  # H-03: counts against the daily quota
                     retry_rate_limit=False,
                 )

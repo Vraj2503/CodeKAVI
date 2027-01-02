@@ -15,7 +15,7 @@ import { AppRail } from "@/components/shell/AppRail";
 import { TopBar } from "@/components/shell/TopBar";
 import { Inspector } from "@/components/shell/Inspector";
 import { useParams, usePathname, useRouter, useSearchParams } from "next/navigation";
-import { useState, useSyncExternalStore, type MouseEvent } from "react";
+import { useRef, useState, useSyncExternalStore, type MouseEvent } from "react";
 import { flushSync } from "react-dom";
 import { Menu } from "lucide-react";
 import { WorkbenchTheme } from "@/components/ui/theme-provider";

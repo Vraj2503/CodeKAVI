@@ -608,7 +608,7 @@ def test_chat_asks_gemini_once_groq_has_failed_once_for_whatever_reason(app, cac
     # failed the question and, five in a row, chat for everyone.
     cache.set(NEW, _analysis("user-b", index_status=make_status("complete")))
     hit = {"text": "x = 1", "file_path": "a.py", "role": "Leaf", "score": 0.9}
-    asked: list[tuple[str, bool]] = []
+    asked: list[tuple[str, bool, int]] = []
 
     async def search(*args, **kwargs):
         return [hit]
@@ -617,8 +617,8 @@ def test_chat_asks_gemini_once_groq_has_failed_once_for_whatever_reason(app, cac
         def __init__(self, name):
             self.name = name
 
-        async def generate_with_usage(self, *_prompts, retry_rate_limit, **_options):
-            asked.append((self.name, retry_rate_limit))
+        async def generate_with_usage(self, *_prompts, retry_rate_limit, max_tokens, **_options):
+            asked.append((self.name, retry_rate_limit, max_tokens))
             if self.name == "groq" and not groq_works:
                 raise RuntimeError("the question is too long for this model")
             return f"from {self.name}", {"total_tokens": 1}
@@ -631,7 +631,7 @@ def test_chat_asks_gemini_once_groq_has_failed_once_for_whatever_reason(app, cac
     assert response.status_code == 200, response.text
     used = "groq" if groq_works else "gemini"
     assert (response.json()["answer"], response.json()["provider_used"]) == (f"from {used}", used)
-    assert asked == [("groq", False)] + ([] if groq_works else [("gemini", False)])
+    assert asked == [("groq", False, 1536)] + ([] if groq_works else [("gemini", False, 1536)])
 
 
 def test_a_question_longer_than_a_page_of_text_is_refused(app, cache, zilliz):
